@@ -279,12 +279,55 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
         Boolean(cleanSlot1 || cleanSlot2) ||
         selectedColorNameCandidate.includes('combo');
 
+      const curatedPackageBasePrice =
+        baseId.startsWith('combo_')
+          ? (selectedColorIdCandidate &&
+              priceMap.get(`${baseId}__${selectedColorIdCandidate}`)) ||
+            priceMap.get(baseId)
+          : 0;
+
+      // Curated combo original retail thresholds (only upgrade dynamically if slots exceed pkg originalPrice)
+      const CURATED_COMBO_ORIG_THRESHOLDS = {
+        combo_couple_zodiac_01__pkg_couple_2zodiac: 150000,
+        combo_couple_zodiac_01__pkg_couple_zodiac_flower: 144000,
+        combo_bestie_cute_02__pkg_bestie_duck_chicken: 98000,
+        combo_bestie_cute_02__pkg_bestie_foodie: 98000,
+        combo_bestie_cute_02__pkg_bestie_any2: 98000,
+        combo_sweet_bakery_03__pkg_bakery_mini: 114000,
+        combo_sweet_bakery_03__pkg_bakery_big: 314000,
+        combo_muse_flower_plush_04__pkg_muse_delicate: 164000,
+        combo_muse_flower_plush_04__pkg_muse_premium: 230000,
+        combo_twinkle_universe_05__pkg_twinkle_pair_mix: 428000,
+        combo_twinkle_universe_05__pkg_twinkle_pair_regular: 498000,
+        combo_winter_dalat_06__pkg_winter_earmuff: 244000,
+        combo_winter_dalat_06__pkg_winter_bear_earmuff: 254000,
+        combo_winter_dalat_06__pkg_winter_beanie: 284000,
+      };
+
       let dynamicComboUnitPrice = 0;
       if (isComboLineItem && cleanSlot1 && cleanSlot2) {
         const s1Unit = resolveComboSlotUnitPriceServer(cleanSlot1, priceMap);
         const s2Unit = resolveComboSlotUnitPriceServer(cleanSlot2, priceMap);
         if (s1Unit > 0 && s2Unit > 0) {
-          dynamicComboUnitPrice = calculateDynamicPairComboPriceServer(s1Unit, s2Unit);
+          if (baseId.startsWith('combo_') && curatedPackageBasePrice > 0) {
+            const pkgThreshold =
+              CURATED_COMBO_ORIG_THRESHOLDS[
+                `${baseId}__${selectedColorIdCandidate}`
+              ] || 0;
+            if (pkgThreshold > 0 && s1Unit + s2Unit > pkgThreshold) {
+              dynamicComboUnitPrice = calculateDynamicPairComboPriceServer(
+                s1Unit,
+                s2Unit
+              );
+            } else {
+              dynamicComboUnitPrice = curatedPackageBasePrice;
+            }
+          } else {
+            dynamicComboUnitPrice = calculateDynamicPairComboPriceServer(
+              s1Unit,
+              s2Unit
+            );
+          }
         }
       }
 

@@ -71,6 +71,8 @@ interface ProductCardProps {
   onPress: (product: Product) => void;
   variant?: 'grid' | 'carousel';
   numColumns?: number;
+  hideCategoryBadge?: boolean;
+  containerPadding?: number;
 }
 
 export const ProductCard = memo(function ProductCard({
@@ -78,6 +80,8 @@ export const ProductCard = memo(function ProductCard({
   onPress,
   variant = 'grid',
   numColumns = 2,
+  hideCategoryBadge = false,
+  containerPadding,
 }: ProductCardProps) {
   const router = useRouter();
   const { toggleFavorite, isFavorite } = useFavorites();
@@ -129,7 +133,12 @@ export const ProductCard = memo(function ProductCard({
 
   const isDesktop = windowWidth >= 768;
   const containerWidth = Math.min(windowWidth, MAX_CONTAINER_WIDTH);
-  const horizontalPad = windowWidth < 640 ? 12 : SPACING.lg;
+  const horizontalPad =
+    typeof containerPadding === 'number'
+      ? containerPadding
+      : windowWidth < 640
+      ? 12
+      : SPACING.lg;
   const gapSize = windowWidth < 640 ? 10 : GAP;
   const availableWidth = containerWidth - horizontalPad * 2 - gapSize * (numColumns - 1);
   const gridCardWidth = Math.floor(availableWidth / numColumns);
@@ -283,11 +292,13 @@ export const ProductCard = memo(function ProductCard({
           )}
 
           {/* Category Pill */}
-          <View style={styles.categoryTag}>
-            <Text style={styles.categoryTagText}>
-              {getCategoryEmoji(product.category)} {getCategoryLabel(product.category)}
-            </Text>
-          </View>
+          {!hideCategoryBadge && (
+            <View style={styles.categoryTag}>
+              <Text style={styles.categoryTagText}>
+                {getCategoryEmoji(product.category)} {getCategoryLabel(product.category)}
+              </Text>
+            </View>
+          )}
 
           {/* Top-Right Action: Admin gets Quick Edit; Client gets Favorite Heart */}
           {isAdmin ? (

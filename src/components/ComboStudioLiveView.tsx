@@ -4,7 +4,7 @@ import {
     resolveImageUri,
 } from '@/utils/comboStudioComposer';
 import { formatVND } from '@/utils/formatCurrency';
-import { Plus, Sparkles } from 'lucide-react-native';
+import { Check, Plus, Shuffle } from 'lucide-react-native';
 import React from 'react';
 import {
     Image,
@@ -16,6 +16,20 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
+
+/**
+ * Strips decorative emojis / zodiac symbols so boutique labels look refined and don't truncate on mobile.
+ */
+export function stripDecorativeEmojis(raw?: string | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .replace(
+      /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}\u{200D}]/gu,
+      ''
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 interface ComboStudioLiveViewProps {
   slot1: ComboSlotCandidate | null;
@@ -34,15 +48,16 @@ export function ComboStudioLiveView({
 }: ComboStudioLiveViewProps) {
   const img1 = slot1?.image || slot2?.image || null;
   const img2 = slot2?.image || slot1?.image || null;
-  const label1 = slot1?.label || 'Mẫu #1';
-  const label2 = slot2?.label || 'Mẫu #2';
+  const label1 = stripDecorativeEmojis(slot1?.label) || 'Mẫu 1';
+  const label2 = stripDecorativeEmojis(slot2?.label) || 'Mẫu 2';
+  const cleanTheme = stripDecorativeEmojis(themeBadge);
 
   const renderPhoto = (rawUri: any, alt: string) => {
     const resolvedStr = resolveImageUri(rawUri);
     if (!rawUri && !resolvedStr) {
       return (
         <View style={styles.photoFallback}>
-          <Text style={{ fontSize: 28 }}>🧶</Text>
+          <Text style={styles.photoFallbackText}>Len thủ công</Text>
         </View>
       );
     }
@@ -55,7 +70,7 @@ export function ComboStudioLiveView({
         style: {
           width: '100%',
           height: '100%',
-          objectFit: 'cover',
+          objectFit: 'contain',
           display: 'block',
           userSelect: 'none',
         },
@@ -65,82 +80,60 @@ export function ComboStudioLiveView({
       <Image
         source={typeof rawUri === 'string' ? { uri: rawUri } : (rawUri as any)}
         style={styles.nativePhoto}
-        resizeMode="cover"
+        resizeMode="contain"
       />
     );
   };
 
   return (
     <View style={[styles.studioCanvas, compact && styles.studioCanvasCompact]}>
-      {/* Top AI Studio Header */}
+      {/* Uppercase Micro Header + Pill Shuffle Button */}
       <View style={styles.topHeaderBar}>
-        <View style={styles.aiTagPill}>
-          <Sparkles size={12} color="#F59E0B" />
-          <Text style={styles.aiTagText} numberOfLines={1}>
-            {themeBadge
-              ? `${themeBadge} • AI PHỐI MẪU TRỰC TIẾP`
-              : '✨ AI STUDIO COMBO • PHỐI MẪU TRỰC TIẾP'}
-          </Text>
-        </View>
+        <Text style={styles.headerSubtitle} numberOfLines={1}>
+          {(cleanTheme || 'Xem trước cặp phối').toUpperCase()}
+        </Text>
         {onRandomize && (
           <TouchableOpacity
             style={styles.randomBtn}
             onPress={onRandomize}
-            activeOpacity={0.8}>
-            <Text style={styles.randomBtnText}>🎲 Đổi cặp gợi ý</Text>
+            activeOpacity={0.82}>
+            <Shuffle size={13} color="#5C3A28" />
+            <Text style={styles.randomBtnText}>Đổi cặp gợi ý</Text>
           </TouchableOpacity>
         )}
       </View>
 
-      {/* Center Dual Polaroid Stage */}
+      {/* Center Dual Square Cards + Floating White Plus Badge */}
       <View style={styles.stageRow}>
-        {/* Polaroid 1 */}
+        {/* Card 1 */}
         <View style={styles.polaroidCard}>
           <View style={styles.polaroidPhotoBox}>
             {renderPhoto(img1, label1)}
-            <View style={styles.slotIndexBadge}>
-              <Text style={styles.slotIndexBadgeText}>MẪU #1</Text>
-            </View>
           </View>
           <View style={styles.polaroidCaptionBox}>
-            <Text style={styles.polaroidCaptionTitle} numberOfLines={2}>
+            <Text style={styles.polaroidCaptionTitle} numberOfLines={1}>
               {label1}
             </Text>
           </View>
-          </View>
+        </View>
 
-          {/* Center Plus Connector */}
-          <View style={styles.plusConnectorCircle}>
-          <Plus size={compact ? 14 : 18} color="#B45309" strokeWidth={3} />
-          </View>
+        {/* Center Floating Plus Icon */}
+        <View style={styles.plusConnectorCircle}>
+          <Plus size={14} color="#5C3A28" strokeWidth={2.5} />
+        </View>
 
-          {/* Polaroid 2 */}
-          <View style={styles.polaroidCard}>
+        {/* Card 2 */}
+        <View style={styles.polaroidCard}>
           <View style={styles.polaroidPhotoBox}>
             {renderPhoto(img2, label2)}
-            <View
-              style={[
-                styles.slotIndexBadge,
-                { backgroundColor: 'rgba(180, 83, 9, 0.92)' },
-              ]}>
-              <Text style={styles.slotIndexBadgeText}>MẪU #2</Text>
-            </View>
           </View>
           <View style={styles.polaroidCaptionBox}>
-            <Text style={styles.polaroidCaptionTitle} numberOfLines={2}>
+            <Text style={styles.polaroidCaptionTitle} numberOfLines={1}>
               {label2}
             </Text>
           </View>
-          </View>
-          </View>
-
-          {/* Bottom Paired Summary Strip */}
-          <View style={styles.bottomSummaryPill}>
-          <Text style={styles.bottomSummaryLabel}>💝 Combo đang chọn:</Text>
-          <Text style={styles.bottomSummaryValue}>
-          {label1} + {label2}
-          </Text>
-          </View>
+        </View>
+      </View>
     </View>
   );
 }
@@ -173,12 +166,24 @@ export function ComboSlotSelector({
     onSelect: (c: ComboSlotCandidate) => void
   ) => {
     if (candidates.length === 0) return null;
+    const selectedLabel = stripDecorativeEmojis(
+      selected?.label || candidates[0]?.label
+    );
+    // Only display individual unit prices on cards when candidates in this row have mixed price tiers
+    const distinctPrices = new Set(
+      candidates
+        .map((c) => Number(c.unitPrice) || 0)
+        .filter((price) => price > 0)
+    );
+    const hasMixedPrices = distinctPrices.size > 1;
+
     return (
       <View style={styles.slotSection}>
         <View style={styles.slotHeaderRow}>
           <Text style={styles.slotHeaderTitle}>{title}</Text>
-          <Text style={styles.slotHeaderSelected}>
-            Đang chọn: {selected?.label || candidates[0]?.label}
+          <Text style={styles.slotHeaderSelectedWrap} numberOfLines={1}>
+            Đang chọn:{' '}
+            <Text style={styles.slotHeaderSelectedValue}>{selectedLabel}</Text>
           </Text>
         </View>
         <ScrollView
@@ -187,27 +192,31 @@ export function ComboSlotSelector({
           contentContainerStyle={styles.candidatesScrollRow}>
           {candidates.map((cand) => {
             const active = selected?.id === cand.id;
+            const cleanCandLabel =
+              stripDecorativeEmojis(cand.label) || cand.label;
             return (
               <TouchableOpacity
                 key={cand.id}
-                style={[
-                  styles.candCard,
-                  active && styles.candCardActive,
-                ]}
+                style={[styles.candCard, active && styles.candCardActive]}
                 onPress={() => onSelect(cand)}
                 activeOpacity={0.82}>
+                {active ? (
+                  <View style={styles.candCheckBadge}>
+                    <Check size={10} color="#FFFFFF" strokeWidth={3} />
+                  </View>
+                ) : null}
                 <View style={styles.candThumbBox}>
                   {cand.image ? (
                     Platform.OS === 'web' && resolveImageUri(cand.image) ? (
                       React.createElement('img', {
                         src: resolveImageUri(cand.image)!,
-                        alt: cand.label,
+                        alt: cleanCandLabel,
                         loading: 'lazy',
                         decoding: 'async',
                         style: {
                           width: '100%',
                           height: '100%',
-                          objectFit: 'cover',
+                          objectFit: 'contain',
                           display: 'block',
                         },
                       })
@@ -219,35 +228,31 @@ export function ComboSlotSelector({
                             : (cand.image as any)
                         }
                         style={styles.nativePhoto}
-                        resizeMode="cover"
+                        resizeMode="contain"
                       />
                     )
                   ) : (
                     <View style={styles.photoFallback}>
-                      <Text style={{ fontSize: 14 }}>🧶</Text>
+                      <Text style={styles.photoFallbackSmall}>Len</Text>
                     </View>
                   )}
                 </View>
                 <Text
-                  style={[
-                    styles.candLabel,
-                    active && styles.candLabelActive,
-                  ]}
-                  numberOfLines={1}>
-                  {cand.label}
+                  style={[styles.candLabel, active && styles.candLabelActive]}
+                  numberOfLines={hasMixedPrices ? 1 : 2}>
+                  {cleanCandLabel}
                 </Text>
-                {cand.unitPrice && cand.unitPrice > 0 ? (
+                {hasMixedPrices && cand.unitPrice && cand.unitPrice > 0 ? (
                   <Text
-                    style={{
-                      fontSize: 10,
-                      fontWeight: '800',
-                      color: active ? '#B45309' : '#7A6555',
-                    }}
+                    style={[
+                      styles.candUnitPrice,
+                      active && styles.candUnitPriceActive,
+                    ]}
                     numberOfLines={1}>
-                    Lẻ: {formatVND(cand.unitPrice)}
+                    {formatVND(cand.unitPrice)}
                   </Text>
                 ) : null}
-                </TouchableOpacity>
+              </TouchableOpacity>
             );
           })}
         </ScrollView>
@@ -257,33 +262,34 @@ export function ComboSlotSelector({
 
   return (
     <View style={styles.selectorContainer}>
-      <View style={styles.selectorBannerRow}>
-        <Text style={styles.selectorBannerTitle}>
-          💝 Phối 2 mẫu trong Combo (Chạm vào từng mẫu để xem ảnh ghép trực tiếp)
+      <View style={styles.selectorBannerCol}>
+        <Text style={styles.selectorBannerTitle}>Phối 2 mẫu trong Combo</Text>
+        <Text style={styles.selectorBannerSub}>
+          Chạm vào từng mẫu để xem ảnh ghép trực tiếp ở trên
         </Text>
       </View>
 
       {renderCandidateRow(
-        '1️⃣ Chọn Mẫu Thứ 1:',
+        'Chọn mẫu thứ 1',
         slot1Candidates,
         selectedSlot1,
         onSelectSlot1
       )}
 
       {renderCandidateRow(
-        '2️⃣ Chọn Mẫu Thứ 2:',
+        'Chọn mẫu thứ 2',
         slot2Candidates,
         selectedSlot2,
         onSelectSlot2
       )}
 
-      <View style={{ gap: 4, marginTop: 2 }}>
+      <View style={styles.noteInputWrap}>
         <Text style={styles.noteInputLabel}>
-          📝 Ghi chú mẫu phối của bạn (Tự động điền khi chạm chọn ở trên hoặc tự gõ):
+          Ghi chú mẫu phối (tự động điền hoặc gõ thêm yêu cầu)
         </Text>
         <TextInput
           style={styles.noteInput}
-          placeholder="VD: Mẫu 1 + Mẫu 2..."
+          placeholder="Ví dụ: Bạch Dương + Kim Ngưu..."
           placeholderTextColor="#A3907E"
           value={customNote}
           onChangeText={onChangeCustomNote}
@@ -297,15 +303,12 @@ export function ComboSlotSelector({
 const styles = StyleSheet.create({
   studioCanvas: {
     width: '100%',
-    height: '100%',
-    backgroundColor: '#F6ECE0',
-    padding: 12,
-    justifyContent: 'space-between',
-    gap: 8,
+    backgroundColor: '#F2EAE0',
+    padding: 14,
+    gap: 12,
   },
   studioCanvasCompact: {
-    height: 220,
-    borderRadius: 14,
+    borderRadius: 20,
     padding: 10,
   },
   topHeaderBar: {
@@ -313,61 +316,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
+    paddingHorizontal: 2,
   },
-  aiTagPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#3B281E',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
+  headerSubtitle: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 1.1,
+    color: '#7A6A5E',
     flexShrink: 1,
   },
-  aiTagText: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    color: '#FFFDF9',
-    letterSpacing: 0.3,
-  },
   randomBtn: {
-    backgroundColor: '#FFFBEB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#F59E0B',
-    paddingHorizontal: 9,
-    paddingVertical: 4.5,
+    borderColor: '#E8DFD3',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: 999,
+    ...SHADOWS.small,
   },
   randomBtnText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#92400E',
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: '#5C3A28',
   },
   stageRow: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 12,
     position: 'relative',
   },
   polaroidCard: {
     flex: 1,
-    height: '96%',
+    minWidth: 0,
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 7,
+    padding: 10,
     borderWidth: 1,
-    borderColor: '#E6D7C6',
-    justifyContent: 'space-between',
+    borderColor: 'rgba(232, 223, 211, 0.7)',
     ...SHADOWS.small,
   },
   polaroidPhotoBox: {
-    flex: 1,
-    borderRadius: 11,
+    width: '100%',
+    aspectRatio: 1,
+    borderRadius: 12,
     overflow: 'hidden',
-    backgroundColor: '#F3EAE0',
+    backgroundColor: '#FDF9F3',
     position: 'relative',
   },
   nativePhoto: {
@@ -378,90 +376,71 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F3EAE0',
+    backgroundColor: '#FDF9F3',
   },
-  slotIndexBadge: {
-    position: 'absolute',
-    top: 6,
-    left: 6,
-    backgroundColor: 'rgba(59, 40, 30, 0.86)',
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: 999,
+  photoFallbackText: {
+    fontSize: 12,
+    color: '#7A6A5E',
+    fontWeight: '600',
   },
-  slotIndexBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '900',
-    color: '#FFFDF9',
+  photoFallbackSmall: {
+    fontSize: 11,
+    color: '#7A6A5E',
+    fontWeight: '600',
   },
   polaroidCaptionBox: {
-    paddingTop: 6,
-    paddingBottom: 2,
+    paddingTop: 8,
+    paddingBottom: 0,
+    paddingHorizontal: 2,
     alignItems: 'center',
   },
   polaroidCaptionTitle: {
     fontSize: 12,
-    fontWeight: '800',
-    color: '#3B281E',
+    fontWeight: '600',
+    color: '#2C1E16',
     textAlign: 'center',
+    lineHeight: 16,
   },
   plusConnectorCircle: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#FFFDF9',
-    borderWidth: 2,
-    borderColor: '#D97706',
+    position: 'absolute',
+    left: '50%',
+    top: '43%',
+    transform: [{ translateX: -14 }, { translateY: -14 }],
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
     alignItems: 'center',
     justifyContent: 'center',
-    marginHorizontal: -12,
-    zIndex: 5,
+    zIndex: 10,
     ...SHADOWS.small,
   },
-  bottomSummaryPill: {
-    backgroundColor: '#FFFDF9',
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: '#E5D5C5',
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  bottomSummaryLabel: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#78350F',
-  },
-  bottomSummaryValue: {
-    fontSize: 12.5,
-    fontWeight: '900',
-    color: '#3B281E',
-    flexShrink: 1,
-  },
   selectorContainer: {
-    backgroundColor: '#FFFBEB',
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: '#FCD34D',
-    padding: 12,
-    gap: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+    padding: 16,
+    gap: 16,
+    ...SHADOWS.small,
   },
-  selectorBannerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  selectorBannerCol: {
+    gap: 3,
   },
   selectorBannerTitle: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: '#92400E',
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2C1E16',
+  },
+  selectorBannerSub: {
+    fontSize: 12,
+    color: '#7A6A5E',
+    lineHeight: 17,
   },
   slotSection: {
-    gap: 6,
+    gap: 8,
   },
   slotHeaderRow: {
     flexDirection: 'row',
@@ -472,66 +451,98 @@ const styles = StyleSheet.create({
   },
   slotHeaderTitle: {
     fontSize: 12,
-    fontWeight: '800',
-    color: '#4A3427',
+    fontWeight: '600',
+    color: '#2C1E16',
   },
-  slotHeaderSelected: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: '#B45309',
+  slotHeaderSelectedWrap: {
+    fontSize: 12,
+    color: '#7A6A5E',
     flexShrink: 1,
+  },
+  slotHeaderSelectedValue: {
+    fontWeight: '600',
+    color: '#5C3A28',
   },
   candidatesScrollRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    alignItems: 'stretch',
+    gap: 10,
     paddingVertical: 2,
   },
   candCard: {
-    width: 84,
+    position: 'relative',
+    width: 96,
     backgroundColor: '#FFFFFF',
-    borderRadius: 11,
-    padding: 5,
-    borderWidth: 1.5,
-    borderColor: '#E5D5C5',
+    borderRadius: 12,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   candCardActive: {
-    borderColor: '#D97706',
-    backgroundColor: '#FEF3C7',
+    borderColor: '#5C3A28',
+    backgroundColor: '#F7F1E8',
+    ...SHADOWS.small,
+  },
+  candCheckBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    zIndex: 10,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#5C3A28',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   candThumbBox: {
-    width: 72,
-    height: 64,
+    width: '100%',
+    aspectRatio: 1,
     borderRadius: 8,
     overflow: 'hidden',
-    backgroundColor: '#F3EAE0',
+    backgroundColor: '#FAF6F0',
   },
   candLabel: {
     fontSize: 11,
-    fontWeight: '700',
-    color: '#4A3427',
+    fontWeight: '600',
+    color: '#2C1E16',
     textAlign: 'center',
+    lineHeight: 15,
   },
   candLabelActive: {
-    fontWeight: '900',
-    color: '#92400E',
+    fontWeight: '700',
+    color: '#2C1E16',
+  },
+  candUnitPrice: {
+    fontSize: 10.5,
+    fontWeight: '500',
+    color: '#7A6A5E',
+  },
+  candUnitPriceActive: {
+    color: '#5C3A28',
+    fontWeight: '600',
+  },
+  noteInputWrap: {
+    gap: 6,
+    paddingTop: 2,
   },
   noteInputLabel: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#6E5643',
+    fontSize: 12,
+    fontWeight: '500',
+    color: '#7A6A5E',
   },
   noteInput: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: 'rgba(250, 246, 240, 0.8)',
     borderWidth: 1,
-    borderColor: '#E2D4C5',
-    borderRadius: 9,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    fontSize: 12.5,
-    color: '#3B2A1E',
+    borderColor: '#E8DFD3',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#2C1E16',
     minWidth: 0,
   },
 });

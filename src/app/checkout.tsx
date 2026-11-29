@@ -24,10 +24,9 @@ import { usePaymentMethods } from '@/store/PaymentMethodsContext';
 import { useShop } from '@/store/ShopContext';
 import { type PaymentMethod, type PaymentMethodType } from '@/types/payment-method';
 import {
-    calculateDynamicPairComboPrice,
     computeRetailEligibleSubtotal,
     getProductColorOptionsWithCombo,
-    isComboColorOption,
+    resolveComboPricingForSelection,
 } from '@/utils/comboPricing';
 import {
     validateRealCustomerEmail,
@@ -235,16 +234,14 @@ export default function CheckoutScreen() {
 
     const s1Unit = resolveSlotUnit(comboSlot1Id);
     const s2Unit = resolveSlotUnit(comboSlot2Id);
-    const dynamicCombo =
-      isComboColorOption(matchedColor) && s1Unit && s2Unit
-        ? calculateDynamicPairComboPrice(s1Unit, s2Unit)
-        : null;
-
-    const baseVariantPrice = dynamicCombo
-      ? dynamicCombo.comboPrice
-      : matchedColor?.price && Number(matchedColor.price) > 0
-        ? Number(matchedColor.price)
-        : Math.max(1000, Number(base.price));
+    const resolvedCombo = resolveComboPricingForSelection({
+      productId: base.id,
+      colorOption: matchedColor,
+      slot1UnitPrice: s1Unit,
+      slot2UnitPrice: s2Unit,
+      fallbackUnitPrice: Math.max(1000, Number(base.price)),
+    });
+    const baseVariantPrice = resolvedCombo.unitPrice;
     const authoritativePrice = baseVariantPrice + accessoryDelta;
     const colorLabel = (selectedColor || matchedColor?.name || '').trim();
     const slotSuffix =

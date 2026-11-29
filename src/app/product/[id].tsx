@@ -1,6 +1,7 @@
 import {
     ComboSlotSelector,
     ComboStudioLiveView,
+    stripDecorativeEmojis,
 } from '@/components/ComboStudioLiveView';
 import { ProductCard } from '@/components/ProductCard';
 import { PUBLIC_SHOP_URL, ShareModal } from '@/components/ShareModal';
@@ -31,9 +32,9 @@ import {
     Review,
 } from '@/types/product';
 import {
-    calculateDynamicPairComboPrice,
     getProductColorOptionsWithCombo,
     isComboColorOption,
+    resolveComboPricingForSelection,
 } from '@/utils/comboPricing';
 import { ComboSlotCandidate } from '@/utils/comboStudioComposer';
 import { formatVND } from '@/utils/formatCurrency';
@@ -41,16 +42,23 @@ import { getCategoryEmoji, getCategoryLabel } from '@/utils/getCategoryEmoji';
 import { recordSecurityAudit } from '@/utils/securityGuard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
+    Check,
     ChevronLeft,
     ChevronRight,
+    Clock,
     Edit3,
+    Gift,
     Heart,
     MessageCircle,
     MessageSquare,
     Minus,
+    Package,
     Plus,
     Share2,
+    ShieldCheck,
+    ShoppingBag,
     ShoppingCart,
+    Sparkles,
     Star,
     Trash2,
 } from 'lucide-react-native';
@@ -84,6 +92,23 @@ function resolveImgUri(src: any): string | null {
     }
   }
   return null;
+}
+
+function formatColorOptionName(raw?: string | null): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  return cleaned
+    .split(/\s+/)
+    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : ''))
+    .join(' ');
+}
+
+function formatCompactSavings(amount: number): string {
+  const n = Math.max(0, Math.round(Number(amount) || 0));
+  if (n >= 1000 && n % 1000 === 0) {
+    return `${Math.round(n / 1000)}k`;
+  }
+  return formatVND(n);
 }
 
 export default function ProductDetailScreen() {
@@ -121,13 +146,36 @@ export default function ProductDetailScreen() {
   const { orders } = useOrders();
 
   const { width: rawWindowWidth } = useWindowDimensions();
-  const windowWidth =
-    rawWindowWidth > 0
-      ? rawWindowWidth
-      : typeof window !== 'undefined' && window.innerWidth > 0
+  const [webViewportWidth, setWebViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth > 0
       ? window.innerWidth
-      : 1024;
-  const isDesktop = windowWidth >= 820;
+      : 390
+  );
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const syncWidth = () => {
+      const w =
+        window.innerWidth || document.documentElement?.clientWidth || 390;
+      setWebViewportWidth(w);
+    };
+    syncWidth();
+    window.addEventListener('resize', syncWidth);
+    window.addEventListener('orientationchange', syncWidth);
+    return () => {
+      window.removeEventListener('resize', syncWidth);
+      window.removeEventListener('orientationchange', syncWidth);
+    };
+  }, []);
+
+  const windowWidth =
+    Platform.OS === 'web'
+      ? webViewportWidth
+      : rawWindowWidth > 0
+      ? rawWindowWidth
+      : 390;
+  // Strict lg breakpoint (>= 1024px) so mobile & tablets ALWAYS render 1-column vertical layout
+  const isDesktop = windowWidth >= 1024;
   const isMobile = windowWidth < 640;
 
   const [quantity, setQuantity] = useState(1);
@@ -216,7 +264,9 @@ export default function ProductDetailScreen() {
     setSlot1Id(defaultSlot1?.id || null);
     setSlot2Id(defaultSlot2?.id || null);
     if (defaultSlot1 && defaultSlot2) {
-      setComboNote(`${defaultSlot1.label} + ${defaultSlot2.label}`);
+      const l1 = stripDecorativeEmojis(defaultSlot1.label) || defaultSlot1.label;
+      const l2 = stripDecorativeEmojis(defaultSlot2.label) || defaultSlot2.label;
+      setComboNote(`${l1} + ${l2}`);
     }
   }, [id, effectiveActiveColorId, defaultSlot1?.id, defaultSlot2?.id]);
 
@@ -537,38 +587,25 @@ export default function ProductDetailScreen() {
   const accessoryDelta = activeAccessory?.priceDelta ?? 0;
   const isComboActive = isComboColorOption(activeColor);
 
-  const dynamicPairPricing =
-    isComboActive && selectedSlot1?.unitPrice && selectedSlot2?.unitPrice
-      ? calculateDynamicPairComboPrice(
-          selectedSlot1.unitPrice,
-          selectedSlot2.unitPrice
-        )
-      : null;
-
-  const baseVariantPrice = dynamicPairPricing
-    ? dynamicPairPricing.comboPrice
-    : activeColor?.price && Number(activeColor.price) > 0
-      ? Number(activeColor.price)
-      : product.price;
-  const effectivePrice = baseVariantPrice + accessoryDelta;
-
   const singleRefPrice =
     singleModelOptions[0]?.price && Number(singleModelOptions[0].price) > 0
       ? Number(singleModelOptions[0].price)
       : product.price;
-  const matchedCuratedPkg = curatedComboDef?.packages.find(
-    (pk) => pk.id === activeColor?.id
-  );
-  const comboSavings = dynamicPairPricing
-    ? dynamicPairPricing.savings
-    : matchedCuratedPkg
-      ? Math.max(0, matchedCuratedPkg.originalPrice - matchedCuratedPkg.price)
-      : isComboActive
-        ? Math.max(0, singleRefPrice * 2 - baseVariantPrice)
-        : 0;
+
+  const comboPricing = resolveComboPricingForSelection({
+    productId: product.id,
+    colorOption: activeColor,
+    slot1UnitPrice: selectedSlot1?.unitPrice,
+    slot2UnitPrice: selectedSlot2?.unitPrice,
+    fallbackUnitPrice: singleRefPrice,
+  });
+
+  const baseVariantPrice = comboPricing.unitPrice;
+  const effectivePrice = baseVariantPrice + accessoryDelta;
+  const comboSavings = isComboActive ? comboPricing.savings : 0;
   const resolvedColorDisplayName =
     isComboActive && comboNote.trim()
-      ? `${activeColor?.name ?? '🎁 Combo 2 Mẫu'}: ${comboNote.trim()}`.slice(0, 78)
+      ? `${stripDecorativeEmojis(activeColor?.name) || 'Combo 2 Mẫu'}: ${comboNote.trim()}`.slice(0, 78)
       : activeColor?.name ?? product.color;
 
   const buildVariantProduct = (): Product => {
@@ -749,29 +786,35 @@ export default function ProductDetailScreen() {
     if (next1) setSlot1Id(next1.id);
     if (next2) setSlot2Id(next2.id);
     if (next1 && next2) {
-      setComboNote(`${next1.label} + ${next2.label}`);
+      const l1 = stripDecorativeEmojis(next1.label) || next1.label;
+      const l2 = stripDecorativeEmojis(next2.label) || next2.label;
+      setComboNote(`${l1} + ${l2}`);
     }
   };
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          isMobile && styles.scrollContentMobile,
-        ]}
-        showsVerticalScrollIndicator={false}>
-        {/* 1. Minimalist Top Navigation Bar */}
-        <View style={styles.topBar}>
+      {/* 1. Sticky Glassmorphism Top Navigation Bar */}
+      <View
+        style={[
+          styles.stickyTopHeader,
+          Platform.OS === 'web'
+            ? ({
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
+              } as any)
+            : null,
+        ]}>
+        <View style={[styles.topBarInner, isMobile && styles.topBarInnerMobile]}>
           <View style={styles.topBarLeft}>
             <TouchableOpacity
               style={styles.backBtn}
+              activeOpacity={0.82}
               onPress={() => {
                 if (router.canGoBack()) router.back();
                 else router.replace('/');
               }}>
-              <ChevronLeft size={18} color="#4A3728" />
+              <ChevronLeft size={16} color="#5C3A28" />
               <Text style={styles.backBtnText}>Quay lại</Text>
             </TouchableOpacity>
 
@@ -795,29 +838,32 @@ export default function ProductDetailScreen() {
                 style={styles.sharePillBtn}
                 onPress={() => setShowShareModal(true)}
                 activeOpacity={0.8}>
-                <Share2 size={15} color="#4A3728" />
+                <Share2 size={15} color="#5C3A28" />
                 <Text style={styles.sharePillText}>Chia sẻ</Text>
               </TouchableOpacity>
             ) : (
               <>
                 <TouchableOpacity
                   style={styles.iconCircleBtn}
+                  activeOpacity={0.82}
                   onPress={() => setShowShareModal(true)}>
-                  <Share2 size={17} color="#4A3728" />
+                  <Share2 size={16} color="#2C1E16" />
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.iconCircleBtn}
+                  activeOpacity={0.82}
                   onPress={() => toggleFavorite(product.id)}>
                   <Heart
-                    size={18}
-                    color={fav ? COLORS.error : '#4A3728'}
-                    fill={fav ? COLORS.error : 'transparent'}
+                    size={16}
+                    color={fav ? '#E11D48' : '#2C1E16'}
+                    fill={fav ? '#E11D48' : 'transparent'}
                   />
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.iconCircleBtn}
+                  activeOpacity={0.82}
                   onPress={() => router.push('/cart')}>
-                  <ShoppingCart size={18} color="#4A3728" />
+                  <ShoppingBag size={16} color="#2C1E16" />
                   {cartCount > 0 && (
                     <View style={styles.cartBadge}>
                       <Text style={styles.cartBadgeText}>
@@ -830,6 +876,15 @@ export default function ProductDetailScreen() {
             )}
           </View>
         </View>
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.scrollContent,
+          isMobile && styles.scrollContentMobile,
+        ]}
+        showsVerticalScrollIndicator={false}>
 
         {/* 2. Clean 2-Column Boutique Card */}
         <View
@@ -844,7 +899,10 @@ export default function ProductDetailScreen() {
               isDesktop && styles.galleryColDesktop,
             ]}>
             <View
-              style={styles.mainImageFrame}
+              style={[
+                styles.mainImageFrame,
+                showLiveComboStudio && styles.mainImageFrameCombo,
+              ]}
               onTouchStart={(e: any) => {
                 const t = e?.nativeEvent?.touches?.[0] || e?.touches?.[0];
                 if (t) {
@@ -957,7 +1015,7 @@ export default function ProductDetailScreen() {
                 </View>
               )}
 
-              {galleryItems.length > 1 && !showLiveComboStudio && (
+              {galleryItems.length > 1 && !showLiveComboStudio && !isMobile && (
                 <>
                   <TouchableOpacity
                     style={[styles.arrowBtn, styles.arrowLeft]}
@@ -1104,31 +1162,36 @@ export default function ProductDetailScreen() {
               styles.infoCol,
               isDesktop && styles.infoColDesktop,
             ]}>
-            {/* Quiet Meta Line */}
+            {/* Clean Single-Line Editorial Metadata Row */}
             <View style={styles.quietMetaRow}>
-              <Text style={styles.quietMetaText}>
-                {getCategoryEmoji(product.category)} {getCategoryLabel(product.category)}
+              <Text style={styles.quietMetaCat}>
+                {getCategoryLabel(product.category)}
               </Text>
               <Text style={styles.quietMetaDot}>•</Text>
-              <Star
-                size={13}
-                color={COLORS.starYellow}
-                fill={COLORS.starYellow}
-              />
-              <Text style={styles.quietMetaText}>
-                {(Number(product.rating) || 5.0).toFixed(1)}
-              </Text>
+              <View style={styles.quietMetaInline}>
+                <Star
+                  size={13}
+                  color="#F59E0B"
+                  fill="#F59E0B"
+                />
+                <Text style={styles.quietMetaRating}>
+                  {(Number(product.rating) || 5.0).toFixed(1)}
+                </Text>
+              </View>
               <Text style={styles.quietMetaDot}>•</Text>
-              <Text style={styles.quietMetaText}>
-                {product.isMadeToOrder !== false
-                  ? '🧶 Sản phẩm Order (Đặt làm 5–6 ngày)'
-                  : product.quantity > 0
-                  ? `📦 Có sẵn ${product.quantity} sản phẩm`
-                  : 'Tạm hết hàng'}
-              </Text>
+              <View style={styles.quietMetaInline}>
+                <Clock size={13} color="#7A6A5E" />
+                <Text style={styles.quietMetaText}>
+                  {product.isMadeToOrder !== false
+                    ? 'Đặt làm 5–6 ngày'
+                    : product.quantity > 0
+                    ? `Có sẵn ${product.quantity} sp`
+                    : 'Tạm hết hàng'}
+                </Text>
+              </View>
             </View>
 
-            {/* Product Name */}
+            {/* Editorial Serif Title */}
             <Text style={[styles.title, isMobile && styles.titleMobile]}>
               {product.name}
             </Text>
@@ -1137,259 +1200,344 @@ export default function ProductDetailScreen() {
             <View style={styles.priceRow}>
               <Text style={styles.priceText}>{formatVND(effectivePrice)}</Text>
               {isComboActive && comboSavings > 0 && (
-                <View
-                  style={{
-                    backgroundColor: '#FEF3C7',
-                    borderWidth: 1,
-                    borderColor: '#F59E0B',
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                    borderRadius: 999,
-                  }}>
-                  <Text
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: '800',
-                      color: '#B45309',
-                    }}>
-                    🔥 Tiết kiệm {formatVND(comboSavings)} so với mua lẻ 2 mẫu
+                <View style={styles.savingsPill}>
+                  <Text style={styles.savingsPillText}>
+                    Tiết kiệm {formatVND(comboSavings)}
                   </Text>
                 </View>
               )}
               {accessoryDelta > 0 && (
                 <Text style={styles.priceDeltaNote}>
-                  (Đã gồm +{formatVND(accessoryDelta)} {activeAccessory?.name})
+                  (Đã gồm +{formatVND(accessoryDelta)})
                 </Text>
               )}
             </View>
 
-            {/* Concise Description */}
-            <Text style={styles.descriptionText}>{product.description}</Text>
+            {/* Short hook description stays right below price for Curated Combos; single products put Color Selector first! */}
+            {curatedComboDef ? (
+              <Text style={styles.descriptionText}>{product.description}</Text>
+            ) : null}
 
             <View style={styles.divider} />
 
-            {/* 1. Compact Color Pill Selector */}
-            {colorOptions.length > 0 && (
-              <View style={styles.selectorGroup}>
-                <Text style={styles.selectorLabel}>
-                  Màu sắc:{' '}
-                  <Text style={styles.selectorValue}>
-                    {activeColor?.name ?? product.color}
+            {/* 1. Compact Color / Combo Package Selector */}
+            {colorOptions.length > 0 && (() => {
+              const regularColorOptions = colorOptions.filter(
+                (c) => !isComboColorOption(c)
+              );
+              const inlineComboOptions = colorOptions.filter((c) =>
+                isComboColorOption(c)
+              );
+
+              return (
+                <View style={styles.selectorGroup}>
+                  <Text style={styles.selectorLabel}>
+                    {curatedComboDef ? 'Chọn gói Combo' : 'Màu sắc: '}
+                    {!curatedComboDef && (
+                      <Text style={styles.selectorValue}>
+                        {isComboActive
+                          ? stripDecorativeEmojis(activeColor?.name) ||
+                            'Combo 2 Mẫu Tự Chọn'
+                          : formatColorOptionName(
+                              activeColor?.name ?? product.color
+                            )}
+                      </Text>
+                    )}
                   </Text>
-                </Text>
-                <View style={styles.pillWrap}>
-                  {colorOptions.map((c) => {
-                    const isSelected = activeColor?.id === c.id;
-                    return (
-                      <TouchableOpacity
-                        key={c.id}
-                        style={[
-                          styles.optionPill,
-                          isSelected && styles.optionPillSelected,
-                        ]}
-                        onPress={() => handleSelectColor(c)}
-                        activeOpacity={0.8}>
-                        <View
-                          style={[
-                            styles.colorDot,
-                            { backgroundColor: c.hex },
-                          ]}
-                        />
-                        <Text
-                          style={[
-                            styles.optionPillText,
-                            isSelected && styles.optionPillTextSelected,
-                          ]}>
-                          {c.price && Number(c.price) > 0 && colorOptions.length > 1
-                            ? `${c.name} • ${formatVND(Number(c.price))}`
-                            : c.name}
-                        </Text>
-                        </TouchableOpacity>
+
+                  {curatedComboDef ? (
+                    <View style={styles.comboPkgList}>
+                      {colorOptions.map((c) => {
+                        const isSelected = activeColor?.id === c.id;
+                        const displayLabel =
+                          stripDecorativeEmojis(c.name) || c.name;
+                        const displayPillPrice =
+                          isSelected && comboPricing.isDynamicUpgrade
+                            ? baseVariantPrice
+                            : c.price && Number(c.price) > 0
+                              ? Number(c.price)
+                              : 0;
+                        return (
+                          <TouchableOpacity
+                            key={c.id}
+                            style={[
+                              styles.comboPkgBtn,
+                              isSelected && styles.comboPkgBtnSelected,
+                            ]}
+                            onPress={() => handleSelectColor(c)}
+                            activeOpacity={0.82}>
+                            <View style={styles.comboPkgLeft}>
+                              <View
+                                style={[
+                                  styles.comboPkgCheck,
+                                  isSelected && styles.comboPkgCheckSelected,
+                                ]}>
+                                {isSelected ? (
+                                  <Check
+                                    size={11}
+                                    color="#FFFDF9"
+                                    strokeWidth={3}
+                                  />
+                                ) : null}
+                              </View>
+                              <Text
+                                style={[
+                                  styles.comboPkgName,
+                                  isSelected && styles.comboPkgNameSelected,
+                                ]}>
+                                {displayLabel}
+                              </Text>
+                            </View>
+                            {displayPillPrice > 0 ? (
+                              <Text
+                                style={[
+                                  styles.comboPkgPrice,
+                                  isSelected && styles.comboPkgPriceSelected,
+                                  Platform.OS === 'web'
+                                    ? ({ whiteSpace: 'nowrap' } as any)
+                                    : null,
+                                ]}
+                                numberOfLines={1}>
+                                {formatVND(displayPillPrice)}
+                              </Text>
+                            ) : null}
+                          </TouchableOpacity>
                         );
-                        })}
+                      })}
+                    </View>
+                  ) : (
+                    <View style={styles.singleVariantStack}>
+                      {/* Compact flex-wrap color pills (2-3 per row, no repeated unit price) */}
+                      {regularColorOptions.length > 0 && (
+                        <View style={styles.pillWrap}>
+                          {regularColorOptions.map((c) => {
+                            const isSelected = activeColor?.id === c.id;
+                            const cleanName = formatColorOptionName(c.name);
+                            return (
+                              <TouchableOpacity
+                                key={c.id}
+                                style={[
+                                  styles.optionPill,
+                                  isSelected && styles.optionPillSelected,
+                                ]}
+                                onPress={() => handleSelectColor(c)}
+                                activeOpacity={0.8}>
+                                <View
+                                  style={[
+                                    styles.colorDot,
+                                    { backgroundColor: c.hex },
+                                  ]}
+                                />
+                                <Text
+                                  style={[
+                                    styles.optionPillText,
+                                    isSelected && styles.optionPillTextSelected,
+                                  ]}>
+                                  {cleanName}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
                         </View>
+                      )}
 
-                        {isComboActive && (
-                          <View style={{ marginTop: 8 }}>
-                            <ComboSlotSelector
-                              slot1Candidates={slot1Candidates}
-                              slot2Candidates={slot2Candidates}
-                              selectedSlot1={selectedSlot1}
-                              selectedSlot2={selectedSlot2}
-                              onSelectSlot1={(cand: ComboSlotCandidate) => {
-                                setSlot1Id(cand.id);
-                                const s2Label = selectedSlot2?.label || '';
-                                setComboNote(
-                                  s2Label ? `${cand.label} + ${s2Label}` : cand.label
-                                );
-                              }}
-                              onSelectSlot2={(cand: ComboSlotCandidate) => {
-                                setSlot2Id(cand.id);
-                                const s1Label = selectedSlot1?.label || '';
-                                setComboNote(
-                                  s1Label ? `${s1Label} + ${cand.label}` : cand.label
-                                );
-                              }}
-                              customNote={comboNote}
-                              onChangeCustomNote={setComboNote}
-                            />
-                          </View>
-                        )}
-                        </View>
-                        )}
+                      {/* Dedicated highlighted full-width Combo row right below single colors */}
+                      {inlineComboOptions.map((c) => {
+                        const isSelected = activeColor?.id === c.id;
+                        const displayLabel =
+                          stripDecorativeEmojis(c.name) || c.name;
+                        const comboRowPrice =
+                          isSelected && comboPricing.isDynamicUpgrade
+                            ? baseVariantPrice
+                            : c.price && Number(c.price) > 0
+                              ? Number(c.price)
+                              : 0;
+                        const comboRowSavings = isSelected
+                          ? comboSavings
+                          : Math.max(0, singleRefPrice * 2 - comboRowPrice);
 
-            {/* 2. Packaging / Gift Box Variant Cards & Personalization Note */}
+                        return (
+                          <TouchableOpacity
+                            key={c.id}
+                            style={[
+                              styles.inlineComboCard,
+                              isSelected && styles.inlineComboCardSelected,
+                            ]}
+                            onPress={() => handleSelectColor(c)}
+                            activeOpacity={0.82}>
+                            <View style={styles.inlineComboLeft}>
+                              <View
+                                style={[
+                                  styles.comboPkgCheck,
+                                  isSelected && styles.comboPkgCheckSelected,
+                                ]}>
+                                {isSelected ? (
+                                  <Check
+                                    size={11}
+                                    color="#FFFFFF"
+                                    strokeWidth={3}
+                                  />
+                                ) : null}
+                              </View>
+                              <View style={styles.inlineComboTitleCol}>
+                                <Text
+                                  style={[
+                                    styles.inlineComboTitle,
+                                    isSelected && styles.inlineComboTitleSelected,
+                                  ]}
+                                  numberOfLines={1}>
+                                  {displayLabel}
+                                </Text>
+                                {comboRowSavings > 0 && (
+                                  <View style={styles.inlineComboSaveBadge}>
+                                    <Text style={styles.inlineComboSaveText}>
+                                      Tiết kiệm {formatCompactSavings(comboRowSavings)}
+                                    </Text>
+                                  </View>
+                                )}
+                              </View>
+                            </View>
+                            {comboRowPrice > 0 && (
+                              <Text
+                                style={[
+                                  styles.inlineComboPrice,
+                                  isSelected && styles.inlineComboPriceSelected,
+                                  Platform.OS === 'web'
+                                    ? ({ whiteSpace: 'nowrap' } as any)
+                                    : null,
+                                ]}
+                                numberOfLines={1}>
+                                {formatVND(comboRowPrice)}
+                              </Text>
+                            )}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {isComboActive && (
+                    <View style={{ marginTop: 8 }}>
+                      <ComboSlotSelector
+                        slot1Candidates={slot1Candidates}
+                        slot2Candidates={slot2Candidates}
+                        selectedSlot1={selectedSlot1}
+                        selectedSlot2={selectedSlot2}
+                        onSelectSlot1={(cand: ComboSlotCandidate) => {
+                          setSlot1Id(cand.id);
+                          const l1 =
+                            stripDecorativeEmojis(cand.label) || cand.label;
+                          const s2Label =
+                            stripDecorativeEmojis(selectedSlot2?.label) || '';
+                          setComboNote(s2Label ? `${l1} + ${s2Label}` : l1);
+                        }}
+                        onSelectSlot2={(cand: ComboSlotCandidate) => {
+                          setSlot2Id(cand.id);
+                          const l2 =
+                            stripDecorativeEmojis(cand.label) || cand.label;
+                          const s1Label =
+                            stripDecorativeEmojis(selectedSlot1?.label) || '';
+                          setComboNote(s1Label ? `${s1Label} + ${l2}` : l2);
+                        }}
+                        customNote={comboNote}
+                        onChangeCustomNote={setComboNote}
+                      />
+                    </View>
+                  )}
+                </View>
+              );
+            })()}
+
+            {/* 2. Packaging / Gift Box Variant Cards (Clean Lucide Icons) */}
             <View style={styles.selectorGroup}>
-              <Text style={styles.selectorLabel}>
-                Đóng gói:{' '}
-                <Text style={styles.selectorValue}>
-                  {activeAccessory.emoji ? `${activeAccessory.emoji} ` : ''}
-                  {activeAccessory.name}
-                  {(activeAccessory.priceDelta ?? 0) > 0
-                    ? ` (+${formatVND(activeAccessory.priceDelta || 0)})`
-                    : ' (Mặc định)'}
-                </Text>
-              </Text>
+              <Text style={styles.selectorHeading}>Tùy chọn đóng gói</Text>
 
-              <View style={{ gap: 8 }}>
+              <View style={styles.comboPkgList}>
                 {accessoryOptions.map((acc) => {
                   const isSelected = activeAccessory?.id === acc.id;
                   const delta = acc.priceDelta ?? 0;
+                  const isGiftOption = acc.id === 'gift_box_letter';
                   return (
                     <TouchableOpacity
                       key={acc.id}
                       style={[
-                        {
-                          borderWidth: isSelected ? 1.5 : 1,
-                          borderColor: isSelected ? '#5C4033' : '#E8DDD1',
-                          backgroundColor: isSelected ? '#FDF8F2' : '#FFFFFF',
-                          borderRadius: 12,
-                          paddingHorizontal: 12,
-                          paddingVertical: 10,
-                          flexDirection: 'row',
-                          alignItems: 'flex-start',
-                          gap: 10,
-                        },
+                        styles.packagingCard,
+                        isSelected && styles.packagingCardSelected,
                       ]}
                       onPress={() => handleSelectAccessory(acc)}
                       activeOpacity={0.82}>
                       <View
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 9,
-                          borderWidth: 1.5,
-                          borderColor: isSelected ? '#5C4033' : '#C5B4A2',
-                          backgroundColor: isSelected ? '#5C4033' : '#FFFFFF',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          marginTop: 2,
-                        }}>
-                        {isSelected && (
-                          <View
-                            style={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: 3.5,
-                              backgroundColor: '#FFFDF9',
-                            }}
-                          />
-                        )}
+                        style={[
+                          styles.comboPkgCheck,
+                          { marginTop: 2 },
+                          isSelected && styles.comboPkgCheckSelected,
+                        ]}>
+                        {isSelected ? (
+                          <Check size={11} color="#FFFFFF" strokeWidth={3} />
+                        ) : null}
                       </View>
-                      <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            flexWrap: 'wrap',
-                            gap: 6,
-                          }}>
-                          <Text
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: '700',
-                              color: isSelected ? '#3B281CC9' : '#4A3728',
-                            }}>
-                            {acc.emoji ? `${acc.emoji} ` : ''}
-                            {acc.name}
-                          </Text>
+                      <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                        <View style={styles.packagingTopRow}>
+                          <View style={styles.packagingTitleRow}>
+                            {isGiftOption ? (
+                              <Gift size={15} color="#5C3A28" />
+                            ) : (
+                              <Package size={15} color="#5C3A28" />
+                            )}
+                            <Text style={styles.packagingTitle} numberOfLines={2}>
+                              {acc.name}
+                            </Text>
+                          </View>
                           <View
-                            style={{
-                              paddingHorizontal: 8,
-                              paddingVertical: 2,
-                              borderRadius: 999,
-                              backgroundColor:
-                                delta > 0
-                                  ? isSelected
-                                    ? '#5C4033'
-                                    : '#F3E8DC'
-                                  : '#F2ECE4',
-                            }}>
+                            style={[
+                              styles.packagingPricePill,
+                              delta > 0 && styles.packagingPricePillPaid,
+                            ]}>
                             <Text
-                              style={{
-                                fontSize: 11.5,
-                                fontWeight: '700',
-                                color:
-                                  delta > 0
-                                    ? isSelected
-                                      ? '#FFFDF9'
-                                      : '#5C4033'
-                                    : '#7A6552',
-                              }}>
-                              {delta > 0
-                                ? `+${formatVND(delta)}`
-                                : 'Mặc định'}
+                              style={[
+                                styles.packagingPriceText,
+                                delta > 0 && styles.packagingPriceTextPaid,
+                                Platform.OS === 'web'
+                                  ? ({ whiteSpace: 'nowrap' } as any)
+                                  : null,
+                              ]}
+                              numberOfLines={1}>
+                              {delta > 0 ? `+${formatVND(delta)}` : 'Miễn phí'}
                             </Text>
                           </View>
                         </View>
-                        {acc.id === 'gift_box_letter' ? (
-                          <View style={{ gap: 3, marginTop: 2 }}>
-                            <Text
-                              style={{
-                                fontSize: 12,
-                                color: '#6E5643',
-                                lineHeight: 17,
-                              }}>
-                              • Hộp carton nắp gài vintage, thắt nơ ruy băng chỉn chu
-                            </Text>
-                            <Text
-                              style={{
-                                fontSize: 12,
-                                color: '#6E5643',
-                                lineHeight: 17,
-                              }}>
-                              • Lót rơm thơm giấy cao cấp
-                            </Text>
-                            <Text
-                              style={{
-                                fontSize: 12,
-                                color: '#6E5643',
-                                lineHeight: 17,
-                              }}>
-                              • Thiệp viết tay theo lời chúc bạn yêu cầu
-                            </Text>
-                            <Text
-                              style={{
-                                fontSize: 12,
-                                color: '#8B4513',
-                                fontWeight: '600',
-                                lineHeight: 17,
-                              }}>
-                              • 🎁 Tặng kèm 1 món quà len mini bí mật bất ngờ từ tiệm (nhẫn len, charm hoa nhí, kẹp tóc len mini...)
-                            </Text>
+                        {isGiftOption ? (
+                          <View style={styles.giftChecklist}>
+                            <View style={styles.giftCheckRow}>
+                              <Check size={13} color="#5C3A28" style={{ marginTop: 2 }} />
+                              <Text style={styles.giftCheckText}>
+                                Hộp carton vintage thắt nơ ruy băng
+                              </Text>
+                            </View>
+                            <View style={styles.giftCheckRow}>
+                              <Check size={13} color="#5C3A28" style={{ marginTop: 2 }} />
+                              <Text style={styles.giftCheckText}>
+                                Lót rơm thơm giấy cao cấp
+                              </Text>
+                            </View>
+                            <View style={styles.giftCheckRow}>
+                              <Check size={13} color="#5C3A28" style={{ marginTop: 2 }} />
+                              <Text style={styles.giftCheckText}>
+                                Thiệp viết tay theo yêu cầu
+                              </Text>
+                            </View>
+                            <View style={styles.giftCheckRow}>
+                              <Check size={13} color="#5C3A28" style={{ marginTop: 2 }} />
+                              <Text style={styles.giftCheckTextAccent}>
+                                Tặng kèm 1 món quà len mini bí mật
+                              </Text>
+                            </View>
                           </View>
                         ) : (
-                          Boolean(acc.description) && (
-                            <Text
-                              style={{
-                                fontSize: 12,
-                                color: '#7A6552',
-                                lineHeight: 17,
-                              }}>
-                              {acc.description}
-                            </Text>
-                          )
+                          <Text style={styles.packagingDesc}>
+                            {acc.description ||
+                              'Bọc chống sốc cẩn thận, tối ưu chi phí cho bạn mua về tự dùng hoặc decor.'}
+                          </Text>
                         )}
                       </View>
                     </TouchableOpacity>
@@ -1413,7 +1561,7 @@ export default function ProductDetailScreen() {
                   <TouchableOpacity
                     style={styles.qtyBtn}
                     onPress={() => setQuantity(Math.max(1, quantity - 1))}>
-                    <Minus size={16} color="#4A3728" />
+                    <Minus size={16} color="#2C1E16" />
                   </TouchableOpacity>
                   <Text style={styles.qtyValue}>{quantity}</Text>
                   <TouchableOpacity
@@ -1421,7 +1569,7 @@ export default function ProductDetailScreen() {
                     onPress={() =>
                       setQuantity(Math.min(quantity + 1, maxOrderQty))
                     }>
-                    <Plus size={16} color="#4A3728" />
+                    <Plus size={16} color="#2C1E16" />
                   </TouchableOpacity>
                 </View>
 
@@ -1429,7 +1577,7 @@ export default function ProductDetailScreen() {
                   style={styles.cartBtn}
                   onPress={handleAddToCart}
                   activeOpacity={0.85}>
-                  <ShoppingCart size={16} color="#4A3728" />
+                  <ShoppingCart size={16} color="#5C3A28" />
                   <Text style={styles.cartBtnText}>
                     {editCartItemId ? 'Cập nhật giỏ hàng' : PD_ADD_TO_CART}
                   </Text>
@@ -1444,82 +1592,124 @@ export default function ProductDetailScreen() {
               </View>
             )}
 
-            {/* Subtle Material & Care Footnote + Chat Link */}
-            <View style={styles.subtleFooterBox}>
-              <Text style={styles.subtleMetaLine}>
-                🧶 Chất liệu: {product.material} • Tuỳ chọn Tự dùng / Tiêu chuẩn hoặc Set Quà Tặng Đặc Biệt (+25.000₫)
-              </Text>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: '700',
-                  color: '#065F46',
-                  lineHeight: 17,
-                }}>
-                🛡️ Cam kết đổi trả 1-đổi-1 nếu sản phẩm lỗi hoặc hỏng form do vận chuyển — An tâm 100% khi thanh toán trước hoặc nhận COD.
-              </Text>
+            {/* Product Description for Single Products (placed below Packaging so Color selection comes immediately after Price) */}
+            {!curatedComboDef && Boolean(product.description?.trim()) && (
+              <View style={styles.singleDescriptionBlock}>
+                <Text style={styles.selectorHeading}>Mô tả sản phẩm</Text>
+                <Text style={styles.descriptionText}>{product.description}</Text>
+              </View>
+            )}
 
-              {isAdmin ? (
-                <View style={styles.adminRow}>
-                  <TouchableOpacity
-                    style={styles.adminActionBtn}
-                    onPress={() => router.push(`/edit-product/${product.id}`)}>
-                    <Edit3 size={14} color="#4A3728" />
-                    <Text style={styles.adminActionText}>Sửa</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.adminActionBtn}
-                    onPress={() => setShowShareModal(true)}>
-                    <Share2 size={14} color="#4A3728" />
-                    <Text style={styles.adminActionText}>Chia sẻ mẫu</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.adminActionBtn}
-                    onPress={() => openChatWithProduct(buildVariantProduct())}>
-                    <MessageCircle size={14} color="#4A3728" />
-                    <Text style={styles.adminActionText}>Gửi vào chat</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.adminActionBtn, styles.adminDeleteBtn]}
-                    onPress={handleDelete}>
-                    <Trash2 size={14} color={COLORS.error} />
-                    <Text style={[styles.adminActionText, { color: COLORS.error }]}>
-                      Xóa
-                    </Text>
-                  </TouchableOpacity>
+            {/* 7. Clean Trust Strip Card (Material, 1-to-1 Guarantee & Consult Link) */}
+            <View style={styles.trustCard}>
+              <View style={styles.trustRow}>
+                <View style={styles.trustIconBeige}>
+                  <Sparkles size={14} color="#5C3A28" />
                 </View>
-              ) : (
-                <TouchableOpacity
-                  style={styles.chatLinkBtn}
-                  onPress={() => openChatWithProduct(buildVariantProduct())}
-                  activeOpacity={0.75}>
-                  <MessageCircle size={15} color="#6E5239" />
-                  <Text style={styles.chatLinkText}>
-                    Nhắn tiệm tư vấn hoặc đặt phối màu riêng cho mẫu này ›
-                  </Text>
-                </TouchableOpacity>
+                <Text style={styles.trustText}>
+                  <Text style={styles.trustTextBold}>Chất liệu: </Text>
+                  {product.material}, mềm mịn và bền màu.
+                </Text>
+              </View>
+
+              <View style={styles.trustDivider} />
+
+              <View style={styles.trustRow}>
+                <View style={styles.trustIconSage}>
+                  <ShieldCheck size={14} color="#3D6B52" />
+                </View>
+                <Text style={styles.trustTextSage}>
+                  Cam kết đổi trả 1-đổi-1 nếu lỗi hoặc hỏng form khi vận chuyển.
+                </Text>
+              </View>
+
+              {!isAdmin && (
+                <>
+                  <View style={styles.trustDivider} />
+                  <TouchableOpacity
+                    style={styles.trustConsultRow}
+                    onPress={() => openChatWithProduct(buildVariantProduct())}
+                    activeOpacity={0.75}>
+                    <View style={styles.trustConsultLeft}>
+                      <View style={styles.trustIconBeige}>
+                        <MessageCircle size={14} color="#5C3A28" />
+                      </View>
+                      <Text style={styles.trustConsultText}>
+                        Nhắn tiệm tư vấn hoặc phối màu riêng
+                      </Text>
+                    </View>
+                    <ChevronRight size={16} color="#7A6A5E" />
+                  </TouchableOpacity>
+                </>
               )}
             </View>
+
+            {isAdmin && (
+              <View style={styles.adminRow}>
+                <TouchableOpacity
+                  style={styles.adminActionBtn}
+                  onPress={() => router.push(`/edit-product/${product.id}`)}>
+                  <Edit3 size={14} color="#4A3728" />
+                  <Text style={styles.adminActionText}>Sửa</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.adminActionBtn}
+                  onPress={() => setShowShareModal(true)}>
+                  <Share2 size={14} color="#4A3728" />
+                  <Text style={styles.adminActionText}>Chia sẻ mẫu</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.adminActionBtn}
+                  onPress={() => openChatWithProduct(buildVariantProduct())}>
+                  <MessageCircle size={14} color="#4A3728" />
+                  <Text style={styles.adminActionText}>Gửi vào chat</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.adminActionBtn, styles.adminDeleteBtn]}
+                  onPress={handleDelete}>
+                  <Trash2 size={14} color={COLORS.error} />
+                  <Text style={[styles.adminActionText, { color: COLORS.error }]}>
+                    Xóa
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
 
-        {/* 3. Calm Customer Reviews Section */}
-        <View style={styles.sectionCard}>
+        {/* 8. Compact Customer Reviews Section */}
+        <View
+          style={[
+            styles.sectionCard,
+            !isDesktop && styles.sectionCardMobile,
+          ]}>
           <View style={styles.reviewsHeader}>
-            <Text style={styles.sectionTitle}>
+            <Text
+              style={[
+                styles.reviewsTitle,
+                Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null,
+              ]}
+              numberOfLines={1}>
               {PD_REVIEWS} ({(Array.isArray(product.reviews) ? product.reviews : []).length})
             </Text>
             {canReview && !showReviewForm ? (
               <TouchableOpacity
                 style={styles.writeReviewBtn}
                 onPress={() => setShowReviewForm(true)}>
-                <MessageSquare size={14} color="#4A3728" />
+                <MessageSquare size={14} color="#5C3A28" />
                 <Text style={styles.writeReviewText}>Viết đánh giá</Text>
               </TouchableOpacity>
             ) : !canReview && !showReviewForm ? (
-              <View style={{ backgroundColor: '#F6F0E6', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, borderWidth: 1, borderColor: '#E5D8C8' }}>
-                <Text style={{ fontSize: 11.5, color: '#6E5239', fontWeight: '600' }}>
-                  📦 Mở đánh giá sau khi giao đơn thành công
+              <View style={styles.reviewNoticePill}>
+                <Text
+                  style={[
+                    styles.reviewNoticeText,
+                    Platform.OS === 'web'
+                      ? ({ whiteSpace: 'nowrap' } as any)
+                      : null,
+                  ]}
+                  numberOfLines={1}>
+                  Mở sau khi giao thành công
                 </Text>
               </View>
             ) : null}
@@ -1572,7 +1762,7 @@ export default function ProductDetailScreen() {
 
           {(Array.isArray(product.reviews) ? product.reviews : []).length === 0 ? (
             <Text style={styles.emptyReviewsText}>
-              Chưa có đánh giá nào cho sản phẩm này.
+              Chưa có đánh giá nào cho sản phẩm này. Hãy là người đầu tiên chia sẻ cảm nhận sau khi nhận hàng nhé.
             </Text>
           ) : (
             (Array.isArray(product.reviews) ? product.reviews : []).map((review) => (
@@ -1600,12 +1790,23 @@ export default function ProductDetailScreen() {
           )}
         </View>
 
-        {/* 4. Related Products */}
+        {/* 9. Related Products */}
         {relatedProducts.length > 0 && (
-          <View style={styles.relatedSection}>
-            <Text style={styles.sectionTitle}>
-              Sản phẩm cùng danh mục {getCategoryLabel(product.category).toLowerCase()}
-            </Text>
+          <View
+            style={[
+              styles.relatedSection,
+              !isDesktop && styles.relatedSectionMobile,
+            ]}>
+            <View style={styles.relatedHeaderRow}>
+              <Text style={styles.relatedSectionTitle}>
+                Sản phẩm cùng danh mục
+              </Text>
+              <TouchableOpacity
+                onPress={() => router.replace('/')}
+                activeOpacity={0.75}>
+                <Text style={styles.relatedViewAllLink}>Xem tất cả</Text>
+              </TouchableOpacity>
+            </View>
             <View style={[styles.relatedGrid, isMobile && styles.relatedGridMobile]}>
               {relatedProducts.map((rel) => (
                 <ProductCard
@@ -1613,6 +1814,8 @@ export default function ProductDetailScreen() {
                   product={rel}
                   variant="grid"
                   numColumns={relatedNumColumns}
+                  hideCategoryBadge
+                  containerPadding={isMobile ? 16 : undefined}
                   onPress={(p) => router.push(`/product/${p.id}`)}
                 />
               ))}
@@ -1623,34 +1826,67 @@ export default function ProductDetailScreen() {
         <View style={{ height: isDesktop ? 40 : 120 }} />
       </ScrollView>
 
-      {/* Mobile Bottom Purchase Bar */}
+      {/* Mobile Sticky Bottom Purchase Bar (lg:hidden, fixed bottom-0 inset-x-0) */}
       {!isAdmin && !isDesktop && (
-        <View style={styles.mobileBarWrap}>
+        <View
+          style={[
+            styles.mobileBarWrap,
+            Platform.OS === 'web'
+              ? ({
+                  position: 'fixed',
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  zIndex: 60,
+                  backdropFilter: 'blur(12px)',
+                  WebkitBackdropFilter: 'blur(12px)',
+                } as any)
+              : null,
+          ]}>
           <View style={styles.mobileBar}>
-            <View style={styles.qtyBox}>
+            <View style={[styles.qtyBox, styles.mobileQtyBox]}>
               <TouchableOpacity
-                style={styles.qtyBtn}
+                style={[styles.qtyBtn, styles.mobileQtyBtn]}
                 onPress={() => setQuantity(Math.max(1, quantity - 1))}>
-                <Minus size={16} color="#4A3728" />
+                <Minus size={14} color="#2C1E16" />
               </TouchableOpacity>
-              <Text style={styles.qtyValue}>{quantity}</Text>
+              <Text style={[styles.qtyValue, styles.mobileQtyValue]}>
+                {quantity}
+              </Text>
               <TouchableOpacity
-                style={styles.qtyBtn}
+                style={[styles.qtyBtn, styles.mobileQtyBtn]}
                 onPress={() =>
                   setQuantity(Math.min(quantity + 1, maxOrderQty))
                 }>
-                <Plus size={16} color="#4A3728" />
+                <Plus size={14} color="#2C1E16" />
               </TouchableOpacity>
             </View>
             <TouchableOpacity
-              style={styles.cartBtn}
-              onPress={handleAddToCart}>
-              <Text style={styles.cartBtnText} numberOfLines={1}>
-                {editCartItemId ? 'Cập nhật giỏ hàng' : PD_ADD_TO_CART}
+              style={[styles.cartBtn, styles.mobileCartBtn]}
+              onPress={handleAddToCart}
+              activeOpacity={0.85}>
+              <ShoppingCart size={14} color="#5C3A28" />
+              <Text
+                style={[
+                  styles.cartBtnText,
+                  styles.mobileActionBtnText,
+                  Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null,
+                ]}
+                numberOfLines={1}>
+                {editCartItemId ? 'Cập nhật' : 'Thêm giỏ'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.buyBtn} onPress={handleBuyNow}>
-              <Text style={styles.buyBtnText} numberOfLines={1}>
+            <TouchableOpacity
+              style={[styles.buyBtn, styles.mobileBuyBtn]}
+              onPress={handleBuyNow}
+              activeOpacity={0.85}>
+              <Text
+                style={[
+                  styles.buyBtnText,
+                  styles.mobileActionBtnText,
+                  Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : null,
+                ]}
+                numberOfLines={1}>
                 {PD_BUY_NOW}
               </Text>
             </TouchableOpacity>
@@ -1693,7 +1929,7 @@ export default function ProductDetailScreen() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#FAF7F2',
+    backgroundColor: '#FAF6F0',
   },
   scroll: {
     flex: 1,
@@ -1706,7 +1942,8 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.sm,
   },
   scrollContentMobile: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
+    paddingTop: 12,
   },
   notFound: {
     flex: 1,
@@ -1724,13 +1961,27 @@ const styles = StyleSheet.create({
     color: '#4A3728',
   },
 
-  /* 1. Minimalist Top Bar */
-  topBar: {
+  /* 1. Sticky Glassmorphism Top Bar */
+  stickyTopHeader: {
+    width: '100%',
+    backgroundColor: 'rgba(250, 246, 240, 0.9)',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(232, 223, 211, 0.7)',
+    zIndex: 40,
+  },
+  topBarInner: {
+    width: '100%',
+    maxWidth: MAX_WIDTH,
+    alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
-    marginBottom: 8,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 11,
+  },
+  topBarInnerMobile: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
   topBarLeft: {
     flexDirection: 'row',
@@ -1740,16 +1991,19 @@ const styles = StyleSheet.create({
   backBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     paddingVertical: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     borderRadius: 999,
-    backgroundColor: '#F2ECE1',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+    ...SHADOWS.small,
   },
   backBtnText: {
-    fontSize: 13.5,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: '#4A3728',
+    color: '#2C1E16',
   },
   breadcrumbRow: {
     flexDirection: 'row',
@@ -1758,7 +2012,7 @@ const styles = StyleSheet.create({
   },
   breadcrumbLink: {
     fontSize: 13,
-    color: '#8C7A6B',
+    color: '#7A6A5E',
   },
   breadcrumbSep: {
     fontSize: 13,
@@ -1767,7 +2021,7 @@ const styles = StyleSheet.create({
   breadcrumbCat: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#5C4738',
+    color: '#5C3A28',
   },
   topBarRight: {
     flexDirection: 'row',
@@ -1781,43 +2035,47 @@ const styles = StyleSheet.create({
     height: 36,
     paddingHorizontal: 12,
     borderRadius: 999,
-    backgroundColor: '#F2ECE1',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E2D5C5',
+    borderColor: '#E8DFD3',
+    ...SHADOWS.small,
   },
   sharePillText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#4A3728',
+    fontWeight: '600',
+    color: '#2C1E16',
   },
   iconCircleBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F2ECE1',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    ...SHADOWS.small,
   },
   cartBadge: {
     position: 'absolute',
-    top: -3,
-    right: -3,
-    minWidth: 17,
-    height: 17,
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
     borderRadius: 9,
-    backgroundColor: '#6E4F37',
+    backgroundColor: '#5C3A28',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 3,
+    paddingHorizontal: 4,
   },
   cartBadgeText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#FFFDF9',
+    color: '#FFFFFF',
   },
 
-  /* 2. Main 2-Column Boutique Card */
+  /* 2. Main 2-Column Boutique Card (Frameless on Mobile <1024px, Card on Desktop >=1024px) */
   mainCard: {
     backgroundColor: '#FFFDF9',
     borderRadius: 22,
@@ -1834,8 +2092,16 @@ const styles = StyleSheet.create({
   },
   mainCardMobile: {
     flexDirection: 'column',
-    padding: 16,
-    gap: 18,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderRadius: 0,
+    padding: 0,
+    gap: 16,
+    marginBottom: 0,
+    shadowOpacity: 0,
+    shadowRadius: 0,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 0,
   },
 
   /* Left Column: Clean Neutral Frame (never changes border color) */
@@ -1857,6 +2123,14 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  mainImageFrameCombo: {
+    aspectRatio: undefined,
+    borderRadius: 24,
+    backgroundColor: '#F2EAE0',
+    borderColor: 'rgba(232, 223, 211, 0.85)',
+    alignItems: 'stretch',
+    justifyContent: 'flex-start',
   },
   mainImage: {
     width: '100%',
@@ -1943,7 +2217,7 @@ const styles = StyleSheet.create({
   /* Right Column: Calm Details */
   infoCol: {
     width: '100%',
-    gap: 14,
+    gap: 16,
   },
   infoColDesktop: {
     flex: 1.05,
@@ -1952,65 +2226,338 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 7,
+  },
+  quietMetaInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  quietMetaCat: {
+    fontSize: 12,
+    color: '#5C3A28',
+    fontWeight: '600',
+  },
+  quietMetaRating: {
+    fontSize: 12,
+    color: '#2C1E16',
+    fontWeight: '600',
   },
   quietMetaText: {
-    fontSize: 13,
-    color: '#7D6B5D',
+    fontSize: 12,
+    color: '#7A6A5E',
     fontWeight: '500',
   },
   quietMetaDot: {
-    fontSize: 13,
-    color: '#C4B5A6',
+    fontSize: 12,
+    color: '#D5C7B7',
   },
   title: {
-    fontSize: 24,
+    fontSize: 26,
     fontWeight: '700',
-    color: '#3D2B1F',
-    lineHeight: 32,
+    color: '#2C1E16',
+    lineHeight: 34,
+    fontFamily:
+      Platform.OS === 'web'
+        ? ('"Playfair Display", Georgia, "Times New Roman", serif' as any)
+        : Platform.OS === 'ios'
+        ? 'Georgia'
+        : 'serif',
   },
   titleMobile: {
-    fontSize: 20,
-    lineHeight: 27,
+    fontSize: 22,
+    lineHeight: 29,
   },
   priceRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 10,
   },
   priceText: {
     fontSize: 24,
     fontWeight: '700',
-    color: '#6E4F37',
+    color: '#5C3A28',
+  },
+  savingsPill: {
+    backgroundColor: '#F3ECE2',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  savingsPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#5C3A28',
   },
   priceDeltaNote: {
-    fontSize: 13,
-    color: '#8C7A6B',
+    fontSize: 12.5,
+    color: '#7A6A5E',
   },
   descriptionText: {
-    fontSize: 14.5,
-    lineHeight: 22,
-    color: '#5F5044',
+    fontSize: 13.5,
+    lineHeight: 21,
+    color: '#7A6A5E',
   },
   divider: {
     height: 1,
-    backgroundColor: '#F0E8DD',
+    backgroundColor: '#E8DFD3',
     marginVertical: 2,
   },
 
-  /* Soft Pill Selectors */
+  /* Soft Pill & Combo Package Selectors */
   selectorGroup: {
-    gap: 8,
+    gap: 10,
+  },
+  selectorHeading: {
+    fontSize: 14,
+    color: '#2C1E16',
+    fontWeight: '600',
   },
   selectorLabel: {
-    fontSize: 13.5,
-    color: '#7D6B5D',
-    fontWeight: '500',
+    fontSize: 14,
+    color: '#2C1E16',
+    fontWeight: '600',
   },
   selectorValue: {
-    color: '#3D2B1F',
+    color: '#5C3A28',
+    fontWeight: '700',
+  },
+  comboPkgList: {
+    width: '100%',
+    gap: 10,
+  },
+  comboPkgBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+  },
+  comboPkgBtnSelected: {
+    backgroundColor: '#F7F1E8',
+    borderColor: '#5C3A28',
+    borderWidth: 1.5,
+    ...SHADOWS.small,
+  },
+  comboPkgLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+  },
+  comboPkgCheck: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: '#E8DFD3',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  comboPkgCheckSelected: {
+    borderColor: '#5C3A28',
+    backgroundColor: '#5C3A28',
+  },
+  comboPkgName: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+    color: '#2C1E16',
+    fontWeight: '500',
+  },
+  comboPkgNameSelected: {
+    color: '#2C1E16',
     fontWeight: '600',
+  },
+  comboPkgPrice: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#2C1E16',
+    flexShrink: 0,
+  },
+  comboPkgPriceSelected: {
+    color: '#5C3A28',
+  },
+
+  /* Packaging Radio Cards */
+  packagingCard: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+  },
+  packagingCardSelected: {
+    backgroundColor: '#F7F1E8',
+    borderColor: '#5C3A28',
+    borderWidth: 1.5,
+    ...SHADOWS.small,
+  },
+  packagingTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  packagingTitleRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  packagingTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2C1E16',
+    lineHeight: 18,
+  },
+  packagingPricePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+    flexShrink: 0,
+  },
+  packagingPricePillPaid: {
+    backgroundColor: '#5C3A28',
+    borderColor: '#5C3A28',
+  },
+  packagingPriceText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: '#7A6A5E',
+  },
+  packagingPriceTextPaid: {
+    color: '#FFFFFF',
+    fontWeight: '600',
+  },
+  packagingDesc: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#7A6A5E',
+  },
+  giftChecklist: {
+    gap: 6,
+    marginTop: 2,
+  },
+  giftCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  giftCheckText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#7A6A5E',
+  },
+  giftCheckTextAccent: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#5C3A28',
+    fontWeight: '600',
+  },
+
+  /* Trust Strip Card (Material, Guarantee, Consult) */
+  trustCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+    overflow: 'hidden',
+  },
+  trustRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  trustDivider: {
+    height: 1,
+    backgroundColor: 'rgba(232, 223, 211, 0.7)',
+  },
+  trustIconBeige: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F3ECE2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  trustIconSage: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#EAF2ED',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  trustText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#2C1E16',
+    paddingTop: 4,
+  },
+  trustTextBold: {
+    fontWeight: '600',
+    color: '#2C1E16',
+  },
+  trustTextSage: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 18,
+    fontWeight: '500',
+    color: '#3D6B52',
+    paddingTop: 4,
+  },
+  trustConsultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  trustConsultLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  trustConsultText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#5C3A28',
+  },
+  singleVariantStack: {
+    width: '100%',
+    gap: 10,
   },
   pillWrap: {
     flexDirection: 'row',
@@ -2022,16 +2569,87 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
     paddingHorizontal: 13,
-    paddingVertical: 8,
+    paddingVertical: 8.5,
     borderRadius: 999,
-    backgroundColor: '#FAF6F0',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E6DDD0',
+    borderColor: '#E8DFD3',
     maxWidth: '100%',
   },
   optionPillSelected: {
-    backgroundColor: '#F1E7DA',
-    borderColor: '#6E4F37',
+    backgroundColor: '#F7F1E8',
+    borderColor: '#5C3A28',
+    borderWidth: 1.5,
+    ...SHADOWS.small,
+  },
+  inlineComboCard: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: '#FFFDF9',
+    borderWidth: 1,
+    borderColor: '#DFCEBC',
+  },
+  inlineComboCardSelected: {
+    backgroundColor: '#F7F1E8',
+    borderColor: '#5C3A28',
+    borderWidth: 1.5,
+    ...SHADOWS.small,
+  },
+  inlineComboLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  inlineComboTitleCol: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  inlineComboTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2C1E16',
+  },
+  inlineComboTitleSelected: {
+    fontWeight: '700',
+    color: '#2C1E16',
+  },
+  inlineComboSaveBadge: {
+    backgroundColor: '#F3ECE2',
+    borderWidth: 1,
+    borderColor: '#E2D4C3',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  inlineComboSaveText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#5C3A28',
+  },
+  inlineComboPrice: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#5C3A28',
+    flexShrink: 0,
+  },
+  inlineComboPriceSelected: {
+    color: '#4A2E1F',
+  },
+  singleDescriptionBlock: {
+    gap: 6,
+    paddingTop: 4,
   },
   colorDot: {
     width: 14,
@@ -2139,9 +2757,9 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 44,
     borderRadius: 999,
-    backgroundColor: '#F2ECE1',
+    backgroundColor: '#F3ECE2',
     borderWidth: 1,
-    borderColor: '#DFD2C3',
+    borderColor: '#E8DFD3',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2149,31 +2767,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   cartBtnText: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#4A3728',
+    color: '#5C3A28',
   },
   buyBtn: {
     flex: 1,
     height: 44,
     borderRadius: 999,
-    backgroundColor: '#5C4033',
+    backgroundColor: '#4A2E1F',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
   },
   buyBtnText: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#FFFDF9',
+    color: '#FFFFFF',
   },
 
   /* Subtle Footer Note & Chat Link */
   subtleFooterBox: {
     marginTop: 2,
-    paddingTop: 12,
+    paddingTop: 14,
     borderTopWidth: 1,
-    borderTopColor: '#F0E8DD',
+    borderTopColor: 'rgba(214, 200, 184, 0.7)',
     gap: 8,
   },
   subtleMetaLine: {
@@ -2214,25 +2832,56 @@ const styles = StyleSheet.create({
     color: '#4A3728',
   },
 
-  /* 3. Calm Reviews Card */
+  /* 8. Compact Reviews Card (Frameless on Mobile <1024px) */
   sectionCard: {
     backgroundColor: '#FFFDF9',
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#EDE4D7',
+    borderColor: '#E8DFD3',
     padding: 20,
     marginBottom: 20,
+  },
+  sectionCardMobile: {
+    backgroundColor: 'transparent',
+    borderRadius: 0,
+    borderWidth: 0,
+    borderTopWidth: 1,
+    borderTopColor: '#E8DFD3',
+    paddingHorizontal: 0,
+    paddingVertical: 20,
+    marginTop: 22,
+    marginBottom: 0,
   },
   reviewsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  reviewsTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2C1E16',
+  },
+  reviewNoticePill: {
+    backgroundColor: '#F3ECE2',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E8DFD3',
+  },
+  reviewNoticeText: {
+    fontSize: 11,
+    color: '#7A6A5E',
+    fontWeight: '500',
   },
   sectionTitle: {
     fontSize: 17,
     fontWeight: '700',
-    color: '#3D2B1F',
+    color: '#2C1E16',
   },
   writeReviewBtn: {
     flexDirection: 'row',
@@ -2241,16 +2890,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: '#F2ECE1',
+    backgroundColor: '#F3ECE2',
   },
   writeReviewText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: '#4A3728',
+    color: '#5C3A28',
   },
   emptyReviewsText: {
-    fontSize: 14,
-    color: '#8C7A6B',
+    fontSize: 12.5,
+    lineHeight: 19,
+    color: '#7A6A5E',
   },
   reviewForm: {
     backgroundColor: '#FAF6F0',
@@ -2326,9 +2976,37 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
 
-  /* 4. Related Section */
+  /* 9. Related Section */
   relatedSection: {
     gap: 12,
+  },
+  relatedSectionMobile: {
+    borderTopWidth: 1,
+    borderTopColor: '#E8DFD3',
+    paddingTop: 20,
+    marginTop: 4,
+  },
+  relatedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  relatedSectionTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#2C1E16',
+    fontFamily:
+      Platform.OS === 'web'
+        ? ('"Playfair Display", Georgia, "Times New Roman", serif' as any)
+        : Platform.OS === 'ios'
+        ? 'Georgia'
+        : 'serif',
+  },
+  relatedViewAllLink: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#5C3A28',
   },
   relatedGrid: {
     flexDirection: 'row',
@@ -2339,21 +3017,59 @@ const styles = StyleSheet.create({
     gap: 10,
   },
 
-  /* Mobile Sticky Bar */
+  /* 10. Mobile Sticky Bottom Bar (fixed bottom-0 inset-x-0) */
   mobileBarWrap: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: '#FFFDF9',
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
     borderTopWidth: 1,
-    borderTopColor: '#EAE0D3',
+    borderTopColor: '#E8DFD3',
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   mobileBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+  },
+  mobileQtyBox: {
+    paddingHorizontal: 4,
+    height: 44,
+    backgroundColor: 'rgba(250, 246, 240, 0.8)',
+    borderColor: '#E8DFD3',
+    flexShrink: 0,
+  },
+  mobileQtyBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+  },
+  mobileQtyValue: {
+    minWidth: 22,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#2C1E16',
+  },
+  mobileCartBtn: {
+    flex: 1,
+    minWidth: 0,
+    height: 44,
+    paddingHorizontal: 12,
+    gap: 6,
+    backgroundColor: '#F3ECE2',
+    borderColor: '#E8DFD3',
+  },
+  mobileBuyBtn: {
+    flex: 1.15,
+    minWidth: 0,
+    height: 44,
+    paddingHorizontal: 14,
+    backgroundColor: '#4A2E1F',
+  },
+  mobileActionBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
 });
