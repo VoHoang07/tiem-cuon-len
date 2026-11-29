@@ -1,4 +1,7 @@
-import { isCuratedComboProductId } from '@/data/comboCatalog';
+import {
+    getCuratedComboDefinition,
+    isCuratedComboProductId,
+} from '@/data/comboCatalog';
 import { CartItem, Product, ProductColorOption } from '@/types/product';
 
 export const DEFAULT_COMBO_OPTION_ID = 'c_combo_2';
@@ -110,6 +113,71 @@ export function calculateDynamicPairComboPrice(
     comboPrice: Math.max(1000, comboPrice),
     originalPairTotal,
     savings: Math.max(0, originalPairTotal - comboPrice),
+  };
+}
+
+/**
+ * Resolves authoritative Combo price for BOTH Curated Theme Combos and regular "Combo 2 Mẫu Tự Chọn":
+ * - For Curated Combo packages (`combo_*` + `pkg_*`): honors the exact advertised package price
+ *   (e.g., 139.000₫ / 129.000₫ / 85.000₫) and only upgrades dynamically if the user selects
+ *   higher-tier slots whose combined retail price exceeds `pkg.originalPrice`.
+ * - For regular products' `c_combo_2`: computes dynamic pair price from the 2 chosen slots.
+ */
+export function resolveComboPricingForSelection(params: {
+  productId?: string | null;
+  colorOption?: ProductColorOption | null;
+  slot1UnitPrice?: number | null;
+  slot2UnitPrice?: number | null;
+  fallbackUnitPrice: number;
+}): {
+  unitPrice: number;
+  savings: number;
+  isDynamicUpgrade: boolean;
+} {
+  const { productId, colorOption, slot1UnitPrice, slot2UnitPrice, fallbackUnitPrice } =
+    params;
+  const isCombo = isComboColorOption(colorOption);
+  const s1 = Number(slot1UnitPrice) || 0;
+  const s2 = Number(slot2UnitPrice) || 0;
+  const curatedDef = getCuratedComboDefinition(productId);
+  const matchedPkg =
+    curatedDef?.packages.find((pk) => pk.id === colorOption?.id) ||
+    curatedDef?.packages[0] ||
+    null;
+
+  if (matchedPkg) {
+    if (s1 > 0 && s2 > 0 && s1 + s2 > matchedPkg.originalPrice) {
+      const upgraded = calculateDynamicPairComboPrice(s1, s2);
+      return {
+        unitPrice: upgraded.comboPrice,
+        savings: upgraded.savings,
+        isDynamicUpgrade: true,
+      };
+    }
+    return {
+      unitPrice: matchedPkg.price,
+      savings: Math.max(0, matchedPkg.originalPrice - matchedPkg.price),
+      isDynamicUpgrade: false,
+    };
+  }
+
+  if (isCombo && s1 > 0 && s2 > 0) {
+    const dyn = calculateDynamicPairComboPrice(s1, s2);
+    return {
+      unitPrice: dyn.comboPrice,
+      savings: dyn.savings,
+      isDynamicUpgrade: true,
+    };
+  }
+
+  const basePrice =
+    colorOption?.price && Number(colorOption.price) > 0
+      ? Number(colorOption.price)
+      : Math.max(1000, Number(fallbackUnitPrice) || 0);
+  return {
+    unitPrice: basePrice,
+    savings: isCombo ? Math.max(0, (Number(fallbackUnitPrice) || 0) * 2 - basePrice) : 0,
+    isDynamicUpgrade: false,
   };
 }
 

@@ -8,9 +8,8 @@ import { useAuth } from '@/store/AuthContext';
 import { useProducts } from '@/store/ProductContext';
 import { CartItem, Product } from '@/types/product';
 import {
-    calculateDynamicPairComboPrice,
     getProductColorOptionsWithCombo,
-    isComboColorOption,
+    resolveComboPricingForSelection,
 } from '@/utils/comboPricing';
 import { recordSecurityAudit } from '@/utils/securityGuard';
 import {
@@ -140,24 +139,17 @@ function rehydrateCartItem(ci: CartItem, catalogProducts?: Product[]): CartItem 
     colorOptions?.[0];
 
   const resolvedImage = colorOpt?.image || p.image || source.image || mock?.image || null;
-  // Always prefer live catalog variant price (or dynamic pair combo price when 2 combo slots are selected)
+  // Always prefer live catalog variant / curated combo package price
   const slot1Price = resolveComboCandidateUnitPrice(p.comboSlot1Id, catalogProducts);
   const slot2Price = resolveComboCandidateUnitPrice(p.comboSlot2Id, catalogProducts);
-  const dynamicPair =
-    isComboColorOption(colorOpt) && slot1Price && slot2Price
-      ? calculateDynamicPairComboPrice(slot1Price, slot2Price)
-      : null;
-
-  const variantLivePrice = dynamicPair
-    ? dynamicPair.comboPrice
-    : colorOpt?.price && Number(colorOpt.price) > 0
-      ? Number(colorOpt.price)
-      : undefined;
-  const baseCatalogPrice =
-    variantLivePrice ??
-    (liveProduct
-      ? liveProduct.price
-      : source.price);
+  const comboResolved = resolveComboPricingForSelection({
+    productId: baseId,
+    colorOption: colorOpt,
+    slot1UnitPrice: slot1Price,
+    slot2UnitPrice: slot2Price,
+    fallbackUnitPrice: liveProduct ? liveProduct.price : source.price,
+  });
+  const baseCatalogPrice = comboResolved.unitPrice;
   const resolvedPrice = baseCatalogPrice + accessoryDelta;
 
   return {

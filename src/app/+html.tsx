@@ -47,6 +47,12 @@ export default function Root({ children }: PropsWithChildren) {
         />
         <meta name="application-name" content="Tiệm Cuộn Len" />
         <meta name="theme-color" content="#765341" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap"
+          rel="stylesheet"
+        />
         <meta
           name="google-site-verification"
           content="K6yf-g_WIZImy_CFM9JP_zi-voNoDnCJ5GRzdbT_jwo"
