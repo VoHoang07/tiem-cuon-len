@@ -1,8 +1,8 @@
-import React, { useRef } from 'react';
-import { ScrollView, TouchableOpacity, Text, StyleSheet, Platform } from 'react-native';
+import { SHADOWS } from '@/constants/theme';
 import { Category } from '@/types/product';
-import { COLORS, SPACING, SHADOWS } from '@/constants/theme';
 import { getCategoryEmoji, getCategoryLabel } from '@/utils/getCategoryEmoji';
+import React, { useRef } from 'react';
+import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, type ViewStyle } from 'react-native';
 
 interface CategoryChipsProps {
   categories: Category[];
@@ -12,6 +12,8 @@ interface CategoryChipsProps {
 
 export function CategoryChips({ categories, selected, onSelect }: CategoryChipsProps) {
   const scrollRef = useRef<ScrollView | null>(null);
+  const { width } = useWindowDimensions();
+  const isMobile = width > 0 && width < 640;
 
   return (
     <ScrollView
@@ -19,7 +21,7 @@ export function CategoryChips({ categories, selected, onSelect }: CategoryChipsP
       horizontal
       showsHorizontalScrollIndicator={false}
       style={Platform.OS === 'web' ? ({ cursor: 'grab', userSelect: 'none' } as any) : undefined}
-      contentContainerStyle={styles.container}>
+      contentContainerStyle={[styles.container, isMobile && styles.containerMobile]}>
       {categories.map((cat, idx) => {
         const isSelected = selected === cat;
         const emoji = cat === 'All' ? '✨' : getCategoryEmoji(cat);
@@ -52,37 +54,44 @@ export function CategoryChips({ categories, selected, onSelect }: CategoryChipsP
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: 24,
     gap: 8,
-    paddingVertical: 12,
+    paddingVertical: 10,
+  },
+  containerMobile: {
+    paddingHorizontal: 12,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 20,
-    backgroundColor: '#F3ECE2',
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
-    borderColor: '#E2D2C0',
-    minHeight: 42,
+    borderColor: 'rgba(226, 213, 195, 0.75)',
+    minHeight: 40,
+    ...Platform.select<ViewStyle>({
+      web: { backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' } as any,
+      default: {},
+    }),
   },
   chipSelected: {
-    backgroundColor: '#D8C3AD',
-    borderColor: '#B89B82',
+    backgroundColor: '#6B442A',
+    borderColor: '#6B442A',
     ...SHADOWS.small,
   },
   emoji: {
     fontSize: 14,
   },
   chipText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '600',
-    color: COLORS.mediumText,
+    color: '#5C4537',
   },
   chipTextSelected: {
-    color: '#3D2B1F',
-    fontWeight: '800',
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
 });

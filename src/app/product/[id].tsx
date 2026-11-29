@@ -39,6 +39,11 @@ import {
 import { ComboSlotCandidate } from '@/utils/comboStudioComposer';
 import { formatVND } from '@/utils/formatCurrency';
 import { getCategoryEmoji, getCategoryLabel } from '@/utils/getCategoryEmoji';
+import {
+    formatSoldCount,
+    getRealProductReviewStats,
+    getRealProductSoldCount,
+} from '@/utils/productMetrics';
 import { recordSecurityAudit } from '@/utils/securityGuard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
@@ -130,6 +135,7 @@ export default function ProductDetailScreen() {
   const router = useRouter();
   const {
     products,
+    productSoldCounts,
     toggleFavorite,
     isFavorite,
     addToCart,
@@ -137,6 +143,8 @@ export default function ProductDetailScreen() {
     updateCartQuantity,
     updateCartItemPackaging,
     addReview,
+    removeProductReview,
+    replyToProductReview,
     removeProduct,
     cartCount,
     ensureProductVariantsHydrated,
@@ -189,6 +197,8 @@ export default function ProductDetailScreen() {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState('');
   const [showReviewForm, setShowReviewForm] = useState(false);
+  const [replyingReviewId, setReplyingReviewId] = useState<string | null>(null);
+  const [adminReplyInput, setAdminReplyInput] = useState('');
   const [showShareModal, setShowShareModal] = useState(false);
   const thumbScrollRef = useRef<ScrollView | null>(null);
   const mainSwipeRef = useRef<{ startX: number; startY: number }>({
@@ -202,13 +212,28 @@ export default function ProductDetailScreen() {
     moved: boolean;
   }>({ isDown: false, startX: 0, scrollLeft: 0, moved: false });
 
-  const product = useMemo(
-    () =>
-      products.find((p) => p.id === id) ||
-      (isCuratedComboProductId(String(id))
-        ? buildCuratedComboProducts(products).find((p) => p.id === id)
-        : undefined),
-    [products, id]
+  const product = useMemo(() => {
+    const direct = products.find((p) => p.id === id);
+    if (direct) return direct;
+    if (isCuratedComboProductId(String(id))) {
+      const built = buildCuratedComboProducts(products).find((p) => p.id === id);
+      if (built) {
+        return {
+          ...built,
+          soldCount: productSoldCounts[built.id] || 0,
+        };
+      }
+    }
+    return undefined;
+  }, [products, productSoldCounts, id]);
+
+  const productReviewStats = useMemo(
+    () => getRealProductReviewStats(product),
+    [product?.reviews]
+  );
+  const productSoldCount = useMemo(
+    () => getRealProductSoldCount(product, productSoldCounts),
+    [product, productSoldCounts]
   );
   const curatedComboDef = useMemo(
     () => getCuratedComboDefinition(product?.id),
@@ -646,11 +671,14 @@ export default function ProductDetailScreen() {
   const hasCompletedOrderForProduct = orders.some(
     (o) =>
       o.status === 'Hoàn thành' &&
-      o.items.some(
-        (item) =>
-          String(item.product.baseProductId || item.product.id).split('__')[0] ===
-          product.id
-      )
+      o.items.some((item) => {
+        const bId = String(
+          item.product.baseProductId || item.product.id
+        ).split('__')[0];
+        const s1 = String(item.product.comboSlot1Id || '').split('__')[0];
+        const s2 = String(item.product.comboSlot2Id || '').split('__')[0];
+        return bId === product.id || s1 === product.id || s2 === product.id;
+      })
   );
   const canReview = isAdmin || (role === 'customer' && hasCompletedOrderForProduct);
 
@@ -1168,16 +1196,29 @@ export default function ProductDetailScreen() {
                 {getCategoryLabel(product.category)}
               </Text>
               <Text style={styles.quietMetaDot}>•</Text>
-              <View style={styles.quietMetaInline}>
-                <Star
-                  size={13}
-                  color="#F59E0B"
-                  fill="#F59E0B"
-                />
-                <Text style={styles.quietMetaRating}>
-                  {(Number(product.rating) || 5.0).toFixed(1)}
-                </Text>
-              </View>
+              {productReviewStats.hasReviews &&
+              productReviewStats.averageRating !== null ? (
+                <View style={styles.quietMetaInline}>
+                  <Star
+                    size={13}
+                    color="#F59E0B"
+                    fill="#F59E0B"
+                  />
+                  <Text style={styles.quietMetaRating}>
+                    {productReviewStats.averageRating.toFixed(1)} ({productReviewStats.reviewCount})
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.quietMetaText}>☆ Chưa có đánh giá</Text>
+              )}
+              <Text style={styles.quietMetaDot}>•</Text>
+              <Text
+                style={[
+                  styles.quietMetaText,
+                  productSoldCount > 0 && { fontWeight: '700', color: '#5C4033' },
+                ]}>
+                Đã bán {formatSoldCount(productSoldCount)}
+              </Text>
               <Text style={styles.quietMetaDot}>•</Text>
               <View style={styles.quietMetaInline}>
                 <Clock size={13} color="#7A6A5E" />
@@ -1760,31 +1801,122 @@ export default function ProductDetailScreen() {
             </View>
           )}
 
-          {(Array.isArray(product.reviews) ? product.reviews : []).length === 0 ? (
+          {productReviewStats.reviews.length === 0 ? (
             <Text style={styles.emptyReviewsText}>
               Chưa có đánh giá nào cho sản phẩm này. Hãy là người đầu tiên chia sẻ cảm nhận sau khi nhận hàng nhé.
             </Text>
           ) : (
-            (Array.isArray(product.reviews) ? product.reviews : []).map((review) => (
+            productReviewStats.reviews.map((review) => (
               <View key={review.id} style={styles.reviewItem}>
                 <View style={styles.reviewItemHeader}>
-                  <Text style={styles.reviewUser}>{review.userName}</Text>
-                  <View style={styles.reviewStars}>
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <Star
-                        key={star}
-                        size={12}
-                        color={COLORS.starYellow}
-                        fill={
-                          star <= review.rating
-                            ? COLORS.starYellow
-                            : 'transparent'
-                        }
-                      />
-                    ))}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                    <Text style={styles.reviewUser}>{review.userName}</Text>
+                    {review.date ? (
+                      <Text style={{ fontSize: 11, color: '#9A8878' }}>
+                        •{' '}
+                        {review.date.includes('T')
+                          ? new Date(review.date).toLocaleDateString('vi-VN')
+                          : review.date}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={styles.reviewStars}>
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <Star
+                          key={star}
+                          size={12}
+                          color={COLORS.starYellow}
+                          fill={
+                            star <= review.rating
+                              ? COLORS.starYellow
+                              : 'transparent'
+                          }
+                        />
+                      ))}
+                    </View>
+                    {isAdmin && (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TouchableOpacity
+                          onPress={() => {
+                            if (replyingReviewId === review.id) {
+                              setReplyingReviewId(null);
+                              setAdminReplyInput('');
+                            } else {
+                              setReplyingReviewId(review.id);
+                              setAdminReplyInput(review.adminReply || '');
+                            }
+                          }}
+                          style={{
+                            paddingHorizontal: 7,
+                            paddingVertical: 3,
+                            borderRadius: 6,
+                            backgroundColor: '#F3ECE2',
+                          }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#5C4033' }}>
+                            Phản hồi
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => removeProductReview(product.id, review.id)}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                          <Trash2 size={13} color={COLORS.error} />
+                        </TouchableOpacity>
+                      </View>
+                    )}
                   </View>
                 </View>
                 <Text style={styles.reviewComment}>{review.comment}</Text>
+                {review.adminReply ? (
+                  <View
+                    style={{
+                      marginTop: 8,
+                      backgroundColor: '#FAF5EE',
+                      borderLeftWidth: 3,
+                      borderLeftColor: '#8C684C',
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 8,
+                    }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#5C4033', marginBottom: 2 }}>
+                      🧶 Phản hồi từ Tiệm Cuộn Len:
+                    </Text>
+                    <Text style={{ fontSize: 12.5, color: '#4A3728', lineHeight: 18 }}>
+                      {review.adminReply}
+                    </Text>
+                  </View>
+                ) : null}
+                {isAdmin && replyingReviewId === review.id && (
+                  <View style={{ marginTop: 8, gap: 6 }}>
+                    <TextInput
+                      style={[styles.reviewInput, { minHeight: 58 }]}
+                      value={adminReplyInput}
+                      onChangeText={setAdminReplyInput}
+                      placeholder="Nhập phản hồi của Tiệm cho đánh giá này..."
+                      placeholderTextColor={COLORS.lightText}
+                      multiline
+                    />
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                      <TouchableOpacity
+                        style={styles.cancelReviewBtn}
+                        onPress={() => {
+                          setReplyingReviewId(null);
+                          setAdminReplyInput('');
+                        }}>
+                        <Text style={styles.cancelReviewText}>Đóng</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.submitReviewBtn}
+                        onPress={() => {
+                          replyToProductReview(product.id, review.id, adminReplyInput.trim());
+                          setReplyingReviewId(null);
+                          setAdminReplyInput('');
+                        }}>
+                        <Text style={styles.submitReviewText}>Lưu phản hồi</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
               </View>
             ))
           )}

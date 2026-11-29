@@ -524,6 +524,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   // Layer 3: Supabase Realtime Broadcast WebSocket
   useEffect(() => {
+    if (!supabaseUrl || !supabaseAnonKey) return undefined;
     try {
       const ch = supabase.channel('tcl-live-chat-v2', {
         config: { broadcast: { self: false } },

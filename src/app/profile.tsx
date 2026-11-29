@@ -1,69 +1,69 @@
-import React, { useState, type ComponentType } from 'react';
 import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  StyleSheet,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  Package,
-  ShoppingBag,
-  Heart,
-  Settings,
-  HelpCircle,
-  LogOut,
-  ChevronRight,
-  Shield,
-  MapPin,
-  CreditCard,
-  Mail,
-  TrendingUp,
-  DollarSign,
-  BarChart3,
-  PlusCircle,
-  Edit3,
-  Sparkles,
-  MessageCircle,
-  Check,
-} from 'lucide-react-native';
-import { useRouter } from 'expo-router';
-import { useShop } from '@/store/ShopContext';
-import { useAuth } from '@/store/AuthContext';
-import { useOrders } from '@/store/OrderContext';
-import { useChat } from '@/store/ChatContext';
-import { useLogout } from '@/hooks/useLogout';
-import {
-  ANIMAL_AVATARS,
-  BrandAvatar,
-  getAnimalAvatar,
+    ANIMAL_AVATARS,
+    BrandAvatar,
+    getAnimalAvatar,
 } from '@/components/BrandTitle';
 import {
-  COLORS,
-  SPACING,
-  SHADOWS,
-} from '@/constants/theme';
-import { formatVND } from '@/utils/formatCurrency';
-import {
-  PROF_EDIT_PROFILE,
-  PROF_PRODUCTS,
-  PROF_ORDERS,
-  PROF_MANAGE_PRODUCTS,
-  PROF_PREVIOUS_ORDERS,
-  PROF_FAVORITES_MENU,
-  PROF_SETTINGS,
-  PROF_HELP,
-  PROF_PRIVACY,
-  PROF_LOGOUT,
-  PROF_CUSTOMER_MY_ORDERS,
-  PROF_CUSTOMER_ADDRESS,
-  PROF_CUSTOMER_PAYMENT,
-  PROF_CUSTOMER_SUBTITLE,
-  PROF_CUSTOMER_ORDERS_LABEL,
-  PROF_CUSTOMER_FAVORITES_LABEL,
-  PROF_CUSTOMER_CART_LABEL,
+    PROF_CUSTOMER_ADDRESS,
+    PROF_CUSTOMER_CART_LABEL,
+    PROF_CUSTOMER_FAVORITES_LABEL,
+    PROF_CUSTOMER_MY_ORDERS,
+    PROF_CUSTOMER_ORDERS_LABEL,
+    PROF_CUSTOMER_PAYMENT,
+    PROF_CUSTOMER_SUBTITLE,
+    PROF_EDIT_PROFILE,
+    PROF_FAVORITES_MENU,
+    PROF_HELP,
+    PROF_LOGOUT,
+    PROF_MANAGE_PRODUCTS,
+    PROF_ORDERS,
+    PROF_PREVIOUS_ORDERS,
+    PROF_PRIVACY,
+    PROF_PRODUCTS,
+    PROF_SETTINGS,
 } from '@/constants/strings';
+import {
+    COLORS,
+    SHADOWS,
+    SPACING,
+} from '@/constants/theme';
+import { useLogout } from '@/hooks/useLogout';
+import { useAuth } from '@/store/AuthContext';
+import { useChat } from '@/store/ChatContext';
+import { useOrders } from '@/store/OrderContext';
+import { useShop } from '@/store/ShopContext';
+import { formatVND } from '@/utils/formatCurrency';
+import { useRouter } from 'expo-router';
+import {
+    BarChart3,
+    Check,
+    ChevronRight,
+    CreditCard,
+    DollarSign,
+    Edit3,
+    Heart,
+    HelpCircle,
+    LogOut,
+    Mail,
+    MapPin,
+    MessageCircle,
+    Package,
+    PlusCircle,
+    Settings,
+    Shield,
+    ShoppingBag,
+    Sparkles,
+    TrendingUp,
+} from 'lucide-react-native';
+import React, { useState, type ComponentType } from 'react';
+import {
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -124,19 +124,37 @@ export default function ProfileScreen() {
 
   // ─── ADMIN PROFILE ──────────────────────────
   if (isAdmin) {
-    const totalRevenue = orders.reduce((sum, o) => sum + o.total, 0);
+    const validConfirmedOrders = orders.filter(
+      (o) => o.status !== 'Đã hủy' && o.status !== 'pending_payment'
+    );
+    const totalRevenue = validConfirmedOrders.reduce((sum, o) => sum + o.total, 0);
     const completedOrders = orders.filter((o) => o.status === 'Hoàn thành').length;
     const processingOrders = orders.filter((o) => o.status === 'Đang xử lý').length;
-    const avgOrderValue = orders.length > 0 ? Math.round(totalRevenue / orders.length) : 0;
+    const avgOrderValue =
+      validConfirmedOrders.length > 0
+        ? Math.round(totalRevenue / validConfirmedOrders.length)
+        : 0;
 
-    // Top selling product
+    // Top selling product (aggregated by baseProductId to match real ProductCard sold counts)
     const productSales: Record<string, { id: string; name: string; count: number }> = {};
-    orders.forEach((o) => {
+    validConfirmedOrders.forEach((o) => {
       o.items.forEach((item) => {
-        if (!productSales[item.product.id]) {
-          productSales[item.product.id] = { id: item.product.id, name: item.product.name, count: 0 };
+        const baseId = String(
+          item.product.baseProductId || item.product.id || ''
+        )
+          .split('__')[0]
+          .trim();
+        if (!baseId) return;
+        const catalogMatch = products.find((p) => p.id === baseId);
+        if (!productSales[baseId]) {
+          productSales[baseId] = {
+            id: baseId,
+            name: catalogMatch?.name || item.product.name,
+            count: 0,
+          };
         }
-        productSales[item.product.id].count += item.quantity;
+        const mult = item.product.selectedColorId === 'c_combo_2' ? 2 : 1;
+        productSales[baseId].count += item.quantity * mult;
       });
     });
     const topProduct = Object.values(productSales).sort((a, b) => b.count - a.count)[0];

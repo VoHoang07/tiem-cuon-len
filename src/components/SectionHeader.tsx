@@ -1,6 +1,13 @@
+import { SPACING } from '@/constants/theme';
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import { COLORS, SPACING } from '@/constants/theme';
+import { Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+
+const EDITORIAL_SERIF_FONT = Platform.select({
+  web: "'Playfair Display', 'Lora', Georgia, 'Times New Roman', serif",
+  ios: 'Georgia',
+  android: 'serif',
+  default: 'Georgia',
+});
 
 interface SectionHeaderProps {
   title: string;
@@ -8,12 +15,15 @@ interface SectionHeaderProps {
 }
 
 export function SectionHeader({ title, subtitle }: SectionHeaderProps) {
+  const { width } = useWindowDimensions();
+  const isMobile = width > 0 && width < 640;
+
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isMobile && styles.containerMobile]}>
       <View style={styles.leftRow}>
         <View style={styles.accentBar} />
         <View>
-          <Text style={styles.title}>{title}</Text>
+          <Text style={[styles.title, isMobile && styles.titleMobile]}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
         </View>
       </View>
@@ -26,36 +36,43 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.xl,
+    paddingHorizontal: 24,
+    paddingTop: SPACING.lg,
     paddingBottom: 12,
     gap: 12,
+  },
+  containerMobile: {
+    paddingHorizontal: 12,
   },
   leftRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
   accentBar: {
-    width: 4,
-    height: 18,
+    width: 3,
+    height: 20,
     borderRadius: 2,
-    backgroundColor: COLORS.primary,
+    backgroundColor: '#7C4D34',
   },
   title: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: COLORS.darkText,
+    fontFamily: EDITORIAL_SERIF_FONT,
+    fontSize: 21,
+    fontWeight: '700',
+    color: '#2C1E16',
     letterSpacing: -0.3,
   },
+  titleMobile: {
+    fontSize: 18,
+  },
   subtitle: {
-    fontSize: 12,
-    color: COLORS.mediumText,
-    marginTop: 1,
+    fontSize: 12.5,
+    color: '#6B5344',
+    marginTop: 2,
   },
   line: {
     flex: 1,
     height: 1,
-    backgroundColor: 'rgba(118, 83, 65, 0.12)',
+    backgroundColor: 'rgba(44, 30, 22, 0.09)',
   },
 });

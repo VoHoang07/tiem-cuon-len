@@ -64,6 +64,7 @@ export interface Product {
   accessoryOptions?: ProductAccessoryOption[];
   isMadeToOrder?: boolean;
   quantity: number;
+  soldCount?: number;
   rating: number;
   reviews: Review[];
   isFavorite: boolean;

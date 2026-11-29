@@ -183,7 +183,7 @@ export default function OrderDetailScreen() {
   const router = useRouter();
   const { orders, refetchOrders, updateOrderStatus, updateOrderShipping } = useOrders();
   const { user, role } = useAuth();
-  const { products, addReview, addShopReview } = useShop();
+  const { products, addReview, addShopReview, refreshProductStats } = useShop();
   const { sendMessage, openChat } = useChat();
   const { width: rawWidth } = useWindowDimensions();
   const isMobile = (rawWidth > 0 ? rawWidth : 390) < 640;
@@ -319,7 +319,10 @@ export default function OrderDetailScreen() {
   // Product quick review state when order is Completed ('Hoàn thành')
   const [activeReviewItemId, setActiveReviewItemId] = useState<string | null>(null);
   const [itemRating, setItemRating] = useState<number>(5);
+  const [itemSelectedTags, setItemSelectedTags] = useState<string[]>([]);
   const [itemComment, setItemComment] = useState<string>('');
+  const [itemSubmitting, setItemSubmitting] = useState<boolean>(false);
+  const [itemReviewError, setItemReviewError] = useState<string | null>(null);
   const [reviewedItemIds, setReviewedItemIds] = useState<Record<string, boolean>>({});
 
   // Section 1: Video Unboxing + Web Link (-25.000₫ Personal Voucher)
@@ -351,6 +354,15 @@ export default function OrderDetailScreen() {
       setFbSubmitted(
         window.localStorage.getItem(`tcl_proof_fb_${order.id}`) === '1'
       );
+      const savedRevItems = window.localStorage.getItem(
+        `tcl_reviewed_items_${order.id}`
+      );
+      if (savedRevItems) {
+        const parsed = JSON.parse(savedRevItems);
+        if (parsed && typeof parsed === 'object') {
+          setReviewedItemIds(parsed);
+        }
+      }
     } catch {
       // ignore
     }
@@ -1067,7 +1079,7 @@ export default function OrderDetailScreen() {
       const reviewerEmail =
         order.shippingAddress?.email || user?.email || undefined;
 
-      // 1. Publish review to Shop & first product in order
+      // 1. Publish review to Shop & ALL unique base products in this order
       addShopReview({
         id: `shop_rev_${Date.now()}`,
         userId: reviewerEmail || order.userId || 'customer',
@@ -1076,13 +1088,28 @@ export default function OrderDetailScreen() {
         comment: combinedReview,
         date: new Date().toISOString(),
       });
-      const firstItem = order.items[0];
-      if (firstItem) {
-        const firstBaseId = String(
-          firstItem.product.baseProductId || firstItem.product.id
-        ).split('__')[0];
-        addReview(firstBaseId, {
-          id: `rev_${Date.now()}`,
+      const targetBaseIds = new Set<string>();
+      for (const ordIt of order.items) {
+        const bId = String(
+          ordIt.product.baseProductId || ordIt.product.id || ''
+        )
+          .split('__')[0]
+          .trim();
+        if (bId && !bId.startsWith('combo_')) targetBaseIds.add(bId);
+        const s1 = String(ordIt.product.comboSlot1Id || '')
+          .split('__')[0]
+          .trim();
+        const s2 = String(ordIt.product.comboSlot2Id || '')
+          .split('__')[0]
+          .trim();
+        if (s1) targetBaseIds.add(s1);
+        if (s2) targetBaseIds.add(s2);
+      }
+      let revSeq = 0;
+      for (const bId of targetBaseIds) {
+        revSeq += 1;
+        addReview(bId, {
+          id: `rev_${order.id}_${bId}_${revSeq}`,
           userId: reviewerEmail || order.userId || 'customer',
           userName: reviewerName,
           rating,
@@ -1191,7 +1218,9 @@ export default function OrderDetailScreen() {
                     style={styles.updateStatusBtn}
                     onPress={() => {
                       setSyncedOrderPatch(null);
-                      void updateOrderStatus(order.id, 'Hoàn thành');
+                      void updateOrderStatus(order.id, 'Hoàn thành').then(() => {
+                        void refreshProductStats(true);
+                      });
                     }}>
                     <Text style={styles.updateStatusText}>
                       ✅ Đã nhận được hàng
@@ -1203,7 +1232,9 @@ export default function OrderDetailScreen() {
                     style={styles.updateStatusBtn}
                     onPress={() => {
                       setSyncedOrderPatch(null);
-                      void updateOrderStatus(order.id, nextStatus);
+                      void updateOrderStatus(order.id, nextStatus).then(() => {
+                        void refreshProductStats(true);
+                      });
                     }}>
                     <Text style={styles.updateStatusText}>
                       {order.status === 'pending_payment'
@@ -3714,6 +3745,248 @@ export default function OrderDetailScreen() {
                     ngay trong khung Chat của bạn.
                   </Text>
                 </View>
+              </View>
+
+              {/* ================= MỤC 0: ĐÁNH GIÁ SAO SẢN PHẨM ĐÃ NHẬN (HIỂN THỊ TRỰC TIẾP TRÊN THẺ SẢN PHẨM) ================= */}
+              <View
+                style={{
+                  backgroundColor: '#FFFDF9',
+                  borderWidth: 1,
+                  borderColor: '#EADBC8',
+                  borderRadius: 14,
+                  padding: 13,
+                  gap: 10,
+                }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 180 }}>
+                    <Star size={16} color={COLORS.starYellow} fill={COLORS.starYellow} />
+                    <Text
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: '800',
+                        color: '#3D2B1F',
+                        flex: 1,
+                      }}>
+                      Đánh giá sao cho sản phẩm trong đơn
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#7A6552' }}>
+                    Cập nhật trực tiếp lên trang sản phẩm
+                  </Text>
+                </View>
+
+                {reviewedItemIds.__order_all__ ? (
+                  <View
+                    style={{
+                      backgroundColor: '#ECFDF5',
+                      borderWidth: 1,
+                      borderColor: '#A7F3D0',
+                      borderRadius: 10,
+                      padding: 10,
+                    }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#065F46' }}>
+                      ✅ Cảm ơn bạn! Đánh giá sao của bạn đã được hiển thị trên thẻ sản phẩm của Tiệm.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: 10 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#4A3728' }}>
+                        Chất lượng sản phẩm:
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <TouchableOpacity
+                            key={star}
+                            onPress={() => setItemRating(star)}
+                            activeOpacity={0.75}
+                            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                            <Star
+                              size={24}
+                              color={COLORS.starYellow}
+                              fill={star <= itemRating ? COLORS.starYellow : 'transparent'}
+                            />
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {QUICK_FEEDBACK_CHIPS.map((chip) => {
+                        const active = itemSelectedTags.includes(chip);
+                        return (
+                          <TouchableOpacity
+                            key={chip}
+                            onPress={() =>
+                              setItemSelectedTags((prev) =>
+                                prev.includes(chip)
+                                  ? prev.filter((c) => c !== chip)
+                                  : [...prev, chip]
+                              )
+                            }
+                            activeOpacity={0.8}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 5,
+                              borderRadius: 999,
+                              borderWidth: 1,
+                              borderColor: active ? '#5C4033' : '#E2D4C4',
+                              backgroundColor: active ? '#5C4033' : '#FAF6F0',
+                            }}>
+                            <Text
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: '600',
+                                color: active ? '#FFFDF9' : '#4A3728',
+                              }}>
+                              {chip}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    <TextInput
+                      style={{
+                        backgroundColor: '#FFFFFF',
+                        borderWidth: 1,
+                        borderColor: '#E2D4C4',
+                        borderRadius: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 9,
+                        minHeight: 62,
+                        fontSize: 16,
+                        color: '#3D2B1F',
+                      }}
+                      value={itemComment}
+                      onChangeText={(txt) => {
+                        setItemComment(txt);
+                        if (itemReviewError) setItemReviewError(null);
+                      }}
+                      placeholder="Chia sẻ cảm nhận thật của bạn về mẫu len nhận được..."
+                      placeholderTextColor="#9CA3AF"
+                      multiline
+                      textAlignVertical="top"
+                    />
+
+                    {itemReviewError ? (
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.error }}>
+                        ⚠️ {itemReviewError}
+                      </Text>
+                    ) : null}
+
+                    <TouchableOpacity
+                      disabled={itemSubmitting}
+                      onPress={async () => {
+                        const finalText = [
+                          itemSelectedTags.join(', '),
+                          itemComment.trim(),
+                        ]
+                          .filter(Boolean)
+                          .join(' — ');
+                        if (finalText.length < 2) {
+                          setItemReviewError(
+                            'Vui lòng chọn ít nhất 1 gợi ý hoặc nhập vài chữ cảm nhận nhé!'
+                          );
+                          return;
+                        }
+                        setItemReviewError(null);
+                        setItemSubmitting(true);
+                        try {
+                          const reviewerName =
+                            order.shippingAddress?.fullName ||
+                            user?.name ||
+                            'Khách đã mua';
+                          const reviewerEmail =
+                            order.shippingAddress?.email ||
+                            user?.email ||
+                            order.userId ||
+                            'customer';
+                          const targetBaseIds = new Set<string>();
+                          for (const ordIt of order.items) {
+                            const bId = String(
+                              ordIt.product.baseProductId || ordIt.product.id || ''
+                            )
+                              .split('__')[0]
+                              .trim();
+                            if (bId && !bId.startsWith('combo_')) {
+                              targetBaseIds.add(bId);
+                            }
+                            const s1 = String(ordIt.product.comboSlot1Id || '')
+                              .split('__')[0]
+                              .trim();
+                            const s2 = String(ordIt.product.comboSlot2Id || '')
+                              .split('__')[0]
+                              .trim();
+                            if (s1) targetBaseIds.add(s1);
+                            if (s2) targetBaseIds.add(s2);
+                          }
+                          let idxSeq = 0;
+                          for (const bId of targetBaseIds) {
+                            idxSeq += 1;
+                            addReview(bId, {
+                              id: `rev_direct_${order.id}_${bId}_${idxSeq}`,
+                              userId: reviewerEmail,
+                              userName: reviewerName,
+                              rating: itemRating,
+                              comment: finalText,
+                              date: new Date().toISOString(),
+                            });
+                          }
+                          addShopReview({
+                            id: `shop_rev_direct_${order.id}`,
+                            userId: reviewerEmail,
+                            userName: reviewerName,
+                            rating: itemRating,
+                            comment: finalText,
+                            date: new Date().toISOString(),
+                          });
+                          const nextDone = { ...reviewedItemIds, __order_all__: true };
+                          setReviewedItemIds(nextDone);
+                          try {
+                            if (typeof window !== 'undefined' && window.localStorage) {
+                              window.localStorage.setItem(
+                                `tcl_reviewed_items_${order.id}`,
+                                JSON.stringify(nextDone)
+                              );
+                            }
+                          } catch {
+                            // ignore
+                          }
+                        } finally {
+                          setItemSubmitting(false);
+                        }
+                      }}
+                      activeOpacity={0.85}
+                      style={{
+                        alignSelf: 'flex-start',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 7,
+                        backgroundColor: '#5C4033',
+                        paddingHorizontal: 16,
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        opacity: itemSubmitting ? 0.7 : 1,
+                      }}>
+                      {itemSubmitting ? (
+                        <ActivityIndicator size="small" color="#FFFDF9" />
+                      ) : (
+                        <Star size={14} color="#FFFDF9" fill="#FFFDF9" />
+                      )}
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFDF9' }}>
+                        {itemSubmitting ? 'Đang gửi đánh giá...' : 'Gửi đánh giá sản phẩm'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
 
               {/* ================= MỤC 1: STORY / VIDEO KHUI HÀNG + LINK WEB -> GÓI QUÀ 60.000₫ (-25K + 1 SP 35K) ================= */}
