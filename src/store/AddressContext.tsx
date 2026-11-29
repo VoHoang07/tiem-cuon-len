@@ -1,4 +1,4 @@
-import { supabase } from '@/services/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl } from '@/services/supabase';
 import { useAuth } from '@/store/AuthContext';
 import { Address } from '@/types/address';
 import {
@@ -162,7 +162,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (!activeUserId) return;
+    if (!activeUserId || !supabaseUrl || !supabaseAnonKey) return;
 
     const loadAddresses = async () => {
       try {
@@ -239,7 +239,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
         return next;
       });
 
-      if (address.userId) {
+      if (address.userId && supabaseUrl && supabaseAnonKey) {
         if (newAddress.isDefault) {
           supabase
             .from('addresses')
@@ -278,7 +278,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
         return next;
       });
 
-      if (activeUserId) {
+      if (activeUserId && supabaseUrl && supabaseAnonKey) {
         const dbPatch: Record<string, unknown> = {};
         const allowedCols = [
           'fullName',
@@ -327,7 +327,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
         return next;
       });
 
-      if (activeUserId) {
+      if (activeUserId && supabaseUrl && supabaseAnonKey) {
         supabase
           .from('addresses')
           .delete()
@@ -351,7 +351,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
         return next;
       });
 
-      if (activeUserId) {
+      if (activeUserId && supabaseUrl && supabaseAnonKey) {
         supabase
           .from('addresses')
           .update({ isDefault: false })
@@ -389,7 +389,7 @@ export function AddressProvider({ children }: { children: ReactNode }) {
         const key = `${addr.userId}::${addr.fullName}::${addr.phone}::${addr.city}::${addr.district}::${addr.ward}::${addr.detailAddress}`;
         if (seen.has(key)) {
           removedCount++;
-          if (activeUserId) {
+          if (activeUserId && supabaseUrl && supabaseAnonKey) {
             supabase
               .from('addresses')
               .delete()

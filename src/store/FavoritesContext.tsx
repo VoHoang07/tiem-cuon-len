@@ -1,14 +1,14 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  useCallback,
-  useMemo,
-  type ReactNode,
-} from 'react';
-import { supabase } from '@/services/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl } from '@/services/supabase';
 import { useAuth } from '@/store/AuthContext';
+import {
+    createContext,
+    useCallback,
+    useContext,
+    useEffect,
+    useMemo,
+    useState,
+    type ReactNode,
+} from 'react';
 
 interface FavoritesContextType {
   favorites: string[];
@@ -73,6 +73,8 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
     setFavorites(initialMerged);
     writeLocalFavorites(userKey, initialMerged);
 
+    if (!supabaseUrl || !supabaseAnonKey) return;
+
     supabase
       .from('favorites')
       .select('productId')
@@ -100,7 +102,7 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
       const storageKey = user ? `favorites_${user.id}` : 'favorites_guest';
       writeLocalFavorites(storageKey, next);
 
-      if (!user) {
+      if (!user || !supabaseUrl || !supabaseAnonKey) {
         return next;
       }
 

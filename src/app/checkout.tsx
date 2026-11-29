@@ -115,7 +115,13 @@ export default function CheckoutScreen() {
     }>();
   const isBuyNow = mode === 'buyNow' || mode === 'buy_now';
 
-  const { cart, clearCart, products, updateCartItemPackaging } = useShop();
+  const {
+    cart,
+    clearCart,
+    products,
+    updateCartItemPackaging,
+    refreshProductStats,
+  } = useShop();
   const { user, role } = useAuth();
   const isAdmin = role === 'admin';
   const { addOrder } = useOrders();
@@ -872,8 +878,15 @@ export default function CheckoutScreen() {
 
     // Let `addOrder(order)` run in the background if mobile network takes >1.8s so the customer
     // sees the "Đặt hàng thành công" screen (or QR screen) immediately without hanging on the checkout form!
+    const orderPromise = addOrder(order)
+      .then(() => {
+        if (order.status !== 'pending_payment') {
+          void refreshProductStats(true);
+        }
+      })
+      .catch(() => {});
     await Promise.race([
-      addOrder(order).catch(() => {}),
+      orderPromise,
       new Promise((resolve) => setTimeout(resolve, 1800)),
     ]);
 

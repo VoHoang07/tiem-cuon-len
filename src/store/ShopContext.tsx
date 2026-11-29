@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 
 
 interface ShopContextType {
   products: Product[];
+  productSoldCounts: Record<string, number>;
   shopReviews: Review[];
   cart: CartItem[];
   favorites: string[];
@@ -16,6 +17,13 @@ interface ShopContextType {
   updateProduct: (id: string, product: Product) => Promise<void>;
   removeProduct: (id: string) => void;
   addReview: (productId: string, review: Review) => void;
+  removeProductReview: (productId: string, reviewId: string) => void;
+  replyToProductReview: (
+    productId: string,
+    reviewId: string,
+    replyText: string
+  ) => void;
+  refreshProductStats: (forceFresh?: boolean) => Promise<void>;
   addShopReview: (review: Review) => void;
   removeShopReview: (reviewId: string) => void;
   replyToShopReview: (reviewId: string, replyText: string) => void;
@@ -52,7 +60,26 @@ export function ShopProvider({ children }: { children: ReactNode }) {
 }
 
 function ShopBridge({ children }: { children: ReactNode }) {
-  const { products, shopReviews, isLoading, hasMore, loadMore, addProduct, updateProduct, removeProduct, addReview, addShopReview, removeShopReview, replyToShopReview, refetchProducts, ensureProductVariantsHydrated } = useProducts();
+  const {
+    products,
+    productSoldCounts,
+    shopReviews,
+    isLoading,
+    hasMore,
+    loadMore,
+    addProduct,
+    updateProduct,
+    removeProduct,
+    addReview,
+    removeProductReview,
+    replyToProductReview,
+    refreshProductStats,
+    addShopReview,
+    removeShopReview,
+    replyToShopReview,
+    refetchProducts,
+    ensureProductVariantsHydrated,
+  } = useProducts();
   const { cart, cartHydrated, cartTotal, cartCount, addToCart, removeFromCart, updateCartQuantity, updateCartItemPackaging, clearCart, refetchCart } = useCart();
   const { favorites, toggleFavorite, isFavorite } = useFavorites();
 
@@ -63,6 +90,7 @@ function ShopBridge({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       products,
+      productSoldCounts,
       shopReviews,
       cart,
       favorites,
@@ -73,6 +101,9 @@ function ShopBridge({ children }: { children: ReactNode }) {
       updateProduct,
       removeProduct,
       addReview,
+      removeProductReview,
+      replyToProductReview,
+      refreshProductStats,
       addShopReview,
       removeShopReview,
       replyToShopReview,
@@ -88,9 +119,10 @@ function ShopBridge({ children }: { children: ReactNode }) {
       loadMore,
       refetchCartFavorites,
       ensureProductVariantsHydrated,
-      }),
-      [
+    }),
+    [
       products,
+      productSoldCounts,
       shopReviews,
       cart,
       favorites,
@@ -101,6 +133,9 @@ function ShopBridge({ children }: { children: ReactNode }) {
       updateProduct,
       removeProduct,
       addReview,
+      removeProductReview,
+      replyToProductReview,
+      refreshProductStats,
       addShopReview,
       removeShopReview,
       replyToShopReview,
@@ -116,7 +151,7 @@ function ShopBridge({ children }: { children: ReactNode }) {
       loadMore,
       refetchCartFavorites,
       ensureProductVariantsHydrated,
-      ]
+    ]
   );
 
   return (

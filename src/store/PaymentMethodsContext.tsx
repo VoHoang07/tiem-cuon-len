@@ -1,4 +1,4 @@
-import { supabase } from '@/services/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl } from '@/services/supabase';
 import { useAuth } from '@/store/AuthContext';
 import { PaymentMethod, PaymentMethodInput, type PaymentMethodType } from '@/types/payment-method';
 import {
@@ -168,6 +168,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const fetchShippingConfig = useCallback(async () => {
+    if (!supabaseUrl || !supabaseAnonKey) return;
     try {
       const { data } = await supabase
         .from('addresses')
@@ -211,6 +212,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
         saveCachedShippingConfig(updated);
         return updated;
       });
+      if (!supabaseUrl || !supabaseAnonKey) return;
       try {
         await supabase.from('addresses').upsert(
           {
@@ -235,6 +237,10 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
 
   const fetchMethods = useCallback(async () => {
     setError(null);
+    if (!supabaseUrl || !supabaseAnonKey) {
+      setLoading(false);
+      return;
+    }
     try {
       const { data, error: fetchError } = await supabase
         .from('payment_methods')
@@ -292,6 +298,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
       return next;
     });
 
+    if (!supabaseUrl || !supabaseAnonKey) return;
     try {
       const { data, error: insertError } = await supabase
         .from('payment_methods')
@@ -320,6 +327,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
       return next;
     });
 
+    if (!supabaseUrl || !supabaseAnonKey) return;
     try {
       await supabase.from('payment_methods').update(payload).eq('id', id);
     } catch {
@@ -335,6 +343,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
       return next;
     });
 
+    if (!supabaseUrl || !supabaseAnonKey) return;
     try {
       await supabase.from('payment_methods').delete().eq('id', id);
     } catch {
@@ -350,6 +359,7 @@ export function PaymentMethodsProvider({ children }: { children: ReactNode }) {
       return next;
     });
 
+    if (!supabaseUrl || !supabaseAnonKey) return;
     try {
       await supabase
         .from('payment_methods')

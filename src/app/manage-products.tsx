@@ -1,45 +1,50 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import {
-  View,
-  Text,
-  FlatList,
-  ScrollView,
-  TouchableOpacity,
-  StyleSheet,
-  Alert,
-  Image,
-  TextInput,
-  Platform,
-  useWindowDimensions,
-} from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  ChevronLeft,
-  Plus,
-  Edit3,
-  Trash2,
-  Package,
-  Search,
-  X,
-  Home,
-  Layers,
-  AlertTriangle,
-  FileText,
-} from 'lucide-react-native';
-import { useShop } from '@/store/ShopContext';
-import { useProducts } from '@/store/ProductContext';
-import { useAuth } from '@/store/AuthContext';
 import { CategoryChips } from '@/components/CategoryChips';
-import { COLORS, SPACING, SHADOWS, CATEGORIES } from '@/constants/theme';
+import { COLORS, SHADOWS, SPACING } from '@/constants/theme';
+import { useAuth } from '@/store/AuthContext';
+import { useProducts } from '@/store/ProductContext';
+import { useShop } from '@/store/ShopContext';
+import { Category, Product } from '@/types/product';
 import { formatVND } from '@/utils/formatCurrency';
 import { getCategoryEmoji, getCategoryLabel } from '@/utils/getCategoryEmoji';
-import { Product, Category } from '@/types/product';
 import {
-  AdminProductDraft,
-  loadAdminDrafts,
-  deleteAdminDraft,
+    AdminProductDraft,
+    deleteAdminDraft,
+    loadAdminDrafts,
 } from '@/utils/productDraftStore';
+import {
+    formatSoldCount,
+    getRealProductReviewStats,
+    getRealProductSoldCount,
+} from '@/utils/productMetrics';
+import { useFocusEffect, useRouter } from 'expo-router';
+import {
+    AlertTriangle,
+    ChevronLeft,
+    Edit3,
+    FileText,
+    Home,
+    Layers,
+    Package,
+    Plus,
+    Search,
+    Trash2,
+    X,
+} from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+    Alert,
+    FlatList,
+    Image,
+    Platform,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    useWindowDimensions,
+    View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function ManageProductsScreen() {
   const router = useRouter();
@@ -179,70 +184,80 @@ export default function ManageProductsScreen() {
     );
   };
 
-  const renderItem = ({ item }: { item: Product }) => (
-    <View style={styles.constrainedRow}>
-      <TouchableOpacity
-        style={[styles.productItem, isMobile && styles.productItemMobile]}
-        onPress={() => router.push(`/product/${item.id}`)}
-        activeOpacity={0.8}>
-        <View style={styles.productImageContainer}>
-          {item.image ? (
-            <Image
-              source={typeof item.image === 'string' ? { uri: item.image } : (item.image as any)}
-              style={styles.productThumb}
-              resizeMode="cover"
-            />
-          ) : (
-            <Text style={styles.productEmoji}>
-              {getCategoryEmoji(item.category)}
-            </Text>
-          )}
-        </View>
+  const renderItem = ({ item }: { item: Product }) => {
+    const revStats = getRealProductReviewStats(item);
+    const soldCount = getRealProductSoldCount(item);
+    return (
+      <View style={styles.constrainedRow}>
+        <TouchableOpacity
+          style={[styles.productItem, isMobile && styles.productItemMobile]}
+          onPress={() => router.push(`/product/${item.id}`)}
+          activeOpacity={0.8}>
+          <View style={styles.productImageContainer}>
+            {item.image ? (
+              <Image
+                source={typeof item.image === 'string' ? { uri: item.image } : (item.image as any)}
+                style={styles.productThumb}
+                resizeMode="cover"
+              />
+            ) : (
+              <Text style={styles.productEmoji}>
+                {getCategoryEmoji(item.category)}
+              </Text>
+            )}
+          </View>
 
-        <View style={styles.productInfo}>
-          <Text style={styles.productName} numberOfLines={1}>
-            {item.name}
-          </Text>
-          <Text style={styles.productPrice}>
-            {formatVND(item.price)}
-          </Text>
-          <View style={styles.productMeta}>
-            <View
-              style={[
-                styles.stockPill,
-                item.isMadeToOrder === false && item.quantity <= 2 && styles.stockPillLow,
-              ]}>
-              <Text
+          <View style={styles.productInfo}>
+            <Text style={styles.productName} numberOfLines={1}>
+              {item.name}
+            </Text>
+            <Text style={styles.productPrice}>
+              {formatVND(item.price)}
+            </Text>
+            <View style={[styles.productMeta, { flexWrap: 'wrap' }]}>
+              <View
                 style={[
-                  styles.productStock,
-                  item.isMadeToOrder === false && item.quantity <= 2 && styles.productStockLow,
+                  styles.stockPill,
+                  item.isMadeToOrder === false && item.quantity <= 2 && styles.stockPillLow,
                 ]}>
-                {item.isMadeToOrder !== false
-                  ? '🧶 Sản phẩm Order'
-                  : `Kho: ${item.quantity}`}
+                <Text
+                  style={[
+                    styles.productStock,
+                    item.isMadeToOrder === false && item.quantity <= 2 && styles.productStockLow,
+                  ]}>
+                  Đã bán {formatSoldCount(soldCount)}
+                  {item.isMadeToOrder === false ? ` • Kho: ${item.quantity}` : ''}
+                </Text>
+              </View>
+              {revStats.hasReviews && revStats.averageRating !== null ? (
+                <Text style={[styles.productCategory, { color: '#B45309', fontWeight: '700' }]}>
+                  ★ {revStats.averageRating.toFixed(1)} ({revStats.reviewCount})
+                </Text>
+              ) : (
+                <Text style={styles.productCategory}>☆ Chưa đánh giá</Text>
+              )}
+              <Text style={styles.productCategory}>
+                {getCategoryEmoji(item.category)} {getCategoryLabel(item.category)}
               </Text>
             </View>
-            <Text style={styles.productCategory}>
-              {getCategoryEmoji(item.category)} {getCategoryLabel(item.category)}
-            </Text>
           </View>
-        </View>
 
-        <View style={styles.productActions}>
-          <TouchableOpacity
-            style={styles.editBtn}
-            onPress={() => router.push(`/edit-product/${item.id}`)}>
-            <Edit3 size={17} color="#3D2B1F" />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.deleteBtn}
-            onPress={() => handleDelete(item)}>
-            <Trash2 size={17} color={COLORS.error} />
-          </TouchableOpacity>
-        </View>
-      </TouchableOpacity>
-    </View>
-  );
+          <View style={styles.productActions}>
+            <TouchableOpacity
+              style={styles.editBtn}
+              onPress={() => router.push(`/edit-product/${item.id}`)}>
+              <Edit3 size={17} color="#3D2B1F" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.deleteBtn}
+              onPress={() => handleDelete(item)}>
+              <Trash2 size={17} color={COLORS.error} />
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </View>
+    );
+  };
 
   const ListHeader = (
     <View style={styles.constrained}>

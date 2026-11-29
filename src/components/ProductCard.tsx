@@ -1,5 +1,5 @@
 import { PUBLIC_SHOP_URL, ShareModal } from '@/components/ShareModal';
-import { COLORS, SHADOWS, SPACING } from '@/constants/theme';
+import { COLORS, SHADOWS } from '@/constants/theme';
 import { useAuth } from '@/store/AuthContext';
 import { useCart } from '@/store/CartContext';
 import { useChatTrigger } from '@/store/ChatContext';
@@ -12,6 +12,11 @@ import {
 import { getProductColorOptionsWithCombo } from '@/utils/comboPricing';
 import { formatVND } from '@/utils/formatCurrency';
 import { getCategoryEmoji, getCategoryLabel } from '@/utils/getCategoryEmoji';
+import {
+    formatSoldCount,
+    getRealProductReviewStats,
+    getRealProductSoldCount,
+} from '@/utils/productMetrics';
 import { useRouter } from 'expo-router';
 import {
     Check,
@@ -37,6 +42,7 @@ import {
     TouchableOpacity,
     useWindowDimensions,
     View,
+    type ViewStyle,
 } from 'react-native';
 
 const DEFAULT_GIFT_BOX_IMAGE = '/gift-box-ver2.jpg';
@@ -56,8 +62,8 @@ const PACKAGING_OPTIONS: ProductAccessoryOption[] = [
   },
 ];
 
-const GAP = 14;
-const MAX_CONTAINER_WIDTH = 1120;
+const GAP = 16;
+const MAX_CONTAINER_WIDTH = 1152;
 
 function resolveImgUri(src: any): string | null {
   if (!src) return null;
@@ -123,13 +129,19 @@ export const ProductCard = memo(function ProductCard({
     ? DEFAULT_GIFT_BOX_IMAGE
     : activeQuickColor?.image || product.image;
 
+  const reviewStats = useMemo(
+    () => getRealProductReviewStats(product),
+    [product.reviews]
+  );
+  const soldCount = getRealProductSoldCount(product);
+
   const scaleAnim = useRef(new Animated.Value(1)).current;
   const heartScale = useRef(new Animated.Value(1)).current;
   const pressInTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isDesktop = windowWidth >= 768;
   const containerWidth = Math.min(windowWidth, MAX_CONTAINER_WIDTH);
-  const horizontalPad = windowWidth < 640 ? 12 : SPACING.lg;
+  const horizontalPad = windowWidth < 640 ? 12 : 24;
   const gapSize = windowWidth < 640 ? 10 : GAP;
   const availableWidth = containerWidth - horizontalPad * 2 - gapSize * (numColumns - 1);
   const gridCardWidth = Math.floor(availableWidth / numColumns);
@@ -352,17 +364,42 @@ export const ProductCard = memo(function ProductCard({
           )}
 
           <View style={styles.metaRow}>
-            <View style={styles.ratingBadge}>
-              <Text style={styles.ratingStar}>★</Text>
-              <Text style={styles.ratingText}>{product.rating}</Text>
-            </View>
-            <Text style={styles.stockText}>
-              {product.isMadeToOrder !== false
-                ? '🧶 Đặt làm theo mẫu'
-                : product.quantity > 0
-                ? `📦 Có sẵn: ${product.quantity}`
-                : 'Tạm hết hàng'}
-            </Text>
+            {reviewStats.hasReviews && reviewStats.averageRating !== null ? (
+              <View style={styles.ratingBadge}>
+                <Text style={styles.ratingStar}>★</Text>
+                <Text style={styles.ratingText}>
+                  {reviewStats.averageRating.toFixed(1)}
+                </Text>
+                <Text style={styles.ratingCountText}>
+                  ({reviewStats.reviewCount})
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.unratedBadge}>
+                <Text style={styles.unratedStar}>☆</Text>
+                <Text style={styles.unratedText} numberOfLines={1}>
+                  {isDesktop && variant !== 'carousel'
+                    ? 'Chưa có đánh giá'
+                    : 'Chưa đánh giá'}
+                </Text>
+              </View>
+            )}
+            {product.isMadeToOrder === false && product.quantity <= 0 ? (
+              <Text
+                style={[styles.stockText, styles.outOfStockText]}
+                numberOfLines={1}>
+                Tạm hết hàng
+              </Text>
+            ) : (
+              <Text
+                style={[
+                  styles.stockText,
+                  soldCount > 0 && styles.soldTextActive,
+                ]}
+                numberOfLines={1}>
+                Đã bán {formatSoldCount(soldCount)}
+              </Text>
+            )}
           </View>
 
           <View style={styles.priceRow}>
@@ -410,27 +447,41 @@ export const ProductCard = memo(function ProductCard({
                   </TouchableOpacity>
                 ) : null
               ) : (
-                <TouchableOpacity
-                  style={[
+                <Pressable
+                  style={({ hovered, pressed }: any) => [
                     styles.quickAddBtn,
                     !isDesktop && styles.quickAddBtnMobile,
                     isDesktop && styles.quickAddBtnDesktop,
+                    hovered && !justAdded && styles.quickAddBtnHover,
                     justAdded && styles.quickAddBtnAdded,
+                    pressed && { opacity: 0.88 },
                   ]}
                   onPress={handleOpenQuickAdd}
-                  activeOpacity={0.75}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
-                  {justAdded ? (
-                    <Check size={isDesktop ? 14 : 14} color="#3D2B1F" strokeWidth={2.8} />
-                  ) : (
-                    <Plus size={isDesktop ? 14 : 14} color="#3D2B1F" strokeWidth={2.6} />
+                  {({ hovered }: any) => (
+                    <>
+                      {justAdded ? (
+                        <Check size={14} color="#3E6B52" strokeWidth={2.8} />
+                      ) : (
+                        <Plus
+                          size={14}
+                          color={hovered ? '#FFFFFF' : '#6B442A'}
+                          strokeWidth={2.6}
+                        />
+                      )}
+                      {isDesktop && (
+                        <Text
+                          style={[
+                            styles.quickAddText,
+                            hovered && !justAdded && styles.quickAddTextHover,
+                            justAdded && styles.quickAddTextAdded,
+                          ]}>
+                          {justAdded ? 'Đã thêm' : 'Thêm'}
+                        </Text>
+                      )}
+                    </>
                   )}
-                  {isDesktop && (
-                    <Text style={styles.quickAddText}>
-                      {justAdded ? 'Đã thêm' : 'Thêm'}
-                    </Text>
-                  )}
-                </TouchableOpacity>
+                </Pressable>
               )}
             </View>
           </View>
@@ -667,7 +718,9 @@ export const ProductCard = memo(function ProductCard({
     prev.product.price === next.product.price &&
     prev.product.image === next.product.image &&
     prev.product.quantity === next.product.quantity &&
+    prev.product.soldCount === next.product.soldCount &&
     prev.product.rating === next.product.rating &&
+    (prev.product.reviews?.length || 0) === (next.product.reviews?.length || 0) &&
     (prev.product.colorOptions?.length || 0) === (next.product.colorOptions?.length || 0)
   );
 });
@@ -677,12 +730,20 @@ const styles = StyleSheet.create({
     marginBottom: GAP,
   },
   card: {
-    backgroundColor: '#FFFDF9',
-    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderRadius: 18,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#E8DACB',
-    ...SHADOWS.small,
+    borderColor: 'rgba(226, 213, 195, 0.75)',
+    shadowColor: '#3D2B1F',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
+    ...Platform.select<ViewStyle>({
+      web: { backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' } as any,
+      default: {},
+    }),
   },
   imageContainer: {
     position: 'relative',
@@ -708,14 +769,14 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(250, 246, 240, 0.94)',
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 12,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: 'rgba(216, 195, 173, 0.5)',
+    borderColor: 'rgba(226, 213, 195, 0.85)',
   },
   categoryTagText: {
     fontSize: 10.5,
     fontWeight: '700',
-    color: COLORS.primary,
+    color: '#6B442A',
   },
   favButton: {
     position: 'absolute',
@@ -748,7 +809,7 @@ const styles = StyleSheet.create({
   name: {
     fontSize: 14,
     fontWeight: '700',
-    color: COLORS.darkText,
+    color: '#2C1E16',
     lineHeight: 19,
     minHeight: 38,
   },
@@ -805,11 +866,13 @@ const styles = StyleSheet.create({
   ratingBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 2.5,
     backgroundColor: '#FDF6EA',
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#F3E1BE',
   },
   ratingStar: {
     fontSize: 10.5,
@@ -817,13 +880,44 @@ const styles = StyleSheet.create({
   },
   ratingText: {
     fontSize: 10.5,
-    fontWeight: '700',
+    fontWeight: '800',
     color: COLORS.warmBrown,
+  },
+  ratingCountText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#8C7563',
+  },
+  unratedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#F6F1EA',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  unratedStar: {
+    fontSize: 10,
+    color: '#A59281',
+  },
+  unratedText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: '#8A7868',
   },
   stockText: {
     fontSize: 10.5,
     fontWeight: '600',
-    color: COLORS.lightText,
+    color: '#8A7868',
+  },
+  soldTextActive: {
+    fontWeight: '700',
+    color: '#5C4033',
+  },
+  outOfStockText: {
+    color: COLORS.error,
+    fontWeight: '700',
   },
   priceRow: {
     flexDirection: 'row',
@@ -869,15 +963,27 @@ const styles = StyleSheet.create({
   quickAddBtn: {
     minWidth: 29,
     height: 29,
-    borderRadius: 9,
-    backgroundColor: '#D8C3AD',
+    borderRadius: 10,
+    backgroundColor: '#F3E8D8',
     borderWidth: 1,
-    borderColor: '#C5AC92',
+    borderColor: '#DECBB5',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
     paddingHorizontal: 8,
+    ...Platform.select<ViewStyle>({
+      web: {
+        transitionProperty: 'background-color, border-color, color',
+        transitionDuration: '180ms',
+        cursor: 'pointer',
+      } as any,
+      default: {},
+    }),
+  },
+  quickAddBtnHover: {
+    backgroundColor: '#6B442A',
+    borderColor: '#6B442A',
   },
   quickAddBtnMobile: {
     minWidth: 28,
@@ -891,13 +997,19 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   quickAddBtnAdded: {
-    backgroundColor: '#DCEBD6',
-    borderColor: '#A3C896',
+    backgroundColor: '#E3EFE6',
+    borderColor: 'rgba(62, 107, 82, 0.3)',
   },
   quickAddText: {
     fontSize: 11.5,
     fontWeight: '700',
-    color: '#3D2B1F',
+    color: '#5C3B24',
+  },
+  quickAddTextHover: {
+    color: '#FFFFFF',
+  },
+  quickAddTextAdded: {
+    color: '#3E6B52',
   },
   quickModalOverlay: {
     flex: 1,

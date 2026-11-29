@@ -40,6 +40,242 @@ const cachedGoshipWards = new Map();
 let cachedGoshipShipments = { at: 0, list: [] };
 const GOSHIP_SHIPMENTS_CACHE_TTL_MS = 25 * 1000;
 
+// Authoritative Public Product Sold Counts & Verified Reviews Cache (45s TTL — Zero PII, Zero Egress Bloat)
+const PRODUCT_REVIEWS_ROW_ID = 'tcl_product_reviews_v1';
+const PRODUCT_REVIEWS_PARTITION = '__TCL_CHAT_MSG_V1__';
+const FAKE_PRODUCT_REVIEW_IDS = new Set([
+  'shop_rev_1',
+  'shop_rev_2',
+  'mock_rev_1',
+  'mock_rev_2',
+]);
+let cachedPublicProductStats = { at: 0, payload: null };
+const PUBLIC_PRODUCT_STATS_TTL_MS = 45 * 1000;
+
+function sanitizePublicReviewRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = sanitizeTextServer(raw.id || '', 80);
+  if (!id || FAKE_PRODUCT_REVIEW_IDS.has(id)) return null;
+  const numRating = Number(raw.rating);
+  if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) return null;
+  const comment = sanitizeTextServer(raw.comment || '', 500);
+  if (!comment || comment.length < 2) return null;
+  const out = {
+    id,
+    userId: 'verified_buyer',
+    userName: sanitizeTextServer(raw.userName || 'Khách hàng', 80) || 'Khách hàng',
+    rating: Math.round(numRating * 10) / 10,
+    comment,
+    date: sanitizeTextServer(raw.date || '', 40),
+  };
+  const adminReply = sanitizeTextServer(raw.adminReply || '', 600);
+  if (adminReply) {
+    out.adminReply = adminReply;
+    out.adminReplyDate = sanitizeTextServer(raw.adminReplyDate || '', 40);
+  }
+  return out;
+}
+
+function mergeProductReviewArrays(listA, listB) {
+  const byId = new Map();
+  for (const list of [listA, listB]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const clean = sanitizePublicReviewRecord(item);
+      if (!clean) continue;
+      const prev = byId.get(clean.id);
+      if (!prev) {
+        byId.set(clean.id, clean);
+      } else {
+        byId.set(clean.id, {
+          ...prev,
+          ...clean,
+          adminReply: clean.adminReply || prev.adminReply,
+          adminReplyDate: clean.adminReplyDate || prev.adminReplyDate,
+        });
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
+async function fetchStoredProductReviewsMapServer(accessToken) {
+  if (!SUPABASE_URL) return {};
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/addresses?id=eq.${PRODUCT_REVIEWS_ROW_ID}&select=detailAddress&limit=1`,
+      {
+        headers: buildSupabaseServiceHeaders(accessToken || ''),
+      }
+    );
+    if (!res.ok) return {};
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows[0] && rows[0].detailAddress) {
+      const parsed = JSON.parse(rows[0].detailAddress);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+async function saveStoredProductReviewsMapServer(reviewsMap, accessToken) {
+  if (!SUPABASE_URL) return false;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/addresses?on_conflict=id`, {
+      method: 'POST',
+      headers: buildSupabaseServiceHeaders(accessToken || '', {
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify({
+        id: PRODUCT_REVIEWS_ROW_ID,
+        userId: HOLDER_USER_ID,
+        fullName: PRODUCT_REVIEWS_PARTITION,
+        phone: '__TCL_PRODUCT_REVIEWS_V1__',
+        city: 'HCM',
+        district: new Date().toISOString(),
+        ward: 'REVIEWS_SYNC',
+        detailAddress: JSON.stringify(reviewsMap || {}),
+        isDefault: false,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function computePublicProductStatsServer(forceFresh) {
+  const now = Date.now();
+  if (
+    !forceFresh &&
+    cachedPublicProductStats.payload &&
+    now - cachedPublicProductStats.at < PUBLIC_PRODUCT_STATS_TTL_MS
+  ) {
+    return cachedPublicProductStats.payload;
+  }
+
+  const soldByProductId = {};
+  const reviewsByProductId = {};
+
+  if (!SUPABASE_URL) {
+    return { soldByProductId, reviewsByProductId };
+  }
+
+  const headers = buildSupabaseServiceHeaders('');
+  const [ordersRes, deletedRes, storedRevsMap, prodRevsRes] = await Promise.all([
+    fetch(`${SUPABASE_URL}/rest/v1/orders?select=id,status,items&limit=1000`, {
+      headers,
+    }).catch(() => null),
+    fetch(
+      `${SUPABASE_URL}/rest/v1/addresses?id=eq.tcl_deleted_orders_v1&select=detailAddress&limit=1`,
+      { headers }
+    ).catch(() => null),
+    fetchStoredProductReviewsMapServer(''),
+    fetch(`${SUPABASE_URL}/rest/v1/products?select=id,reviews&limit=300`, {
+      headers,
+    }).catch(() => null),
+  ]);
+
+  const deletedIds = new Set();
+  if (deletedRes && deletedRes.ok) {
+    try {
+      const dRows = await deletedRes.json();
+      if (Array.isArray(dRows) && dRows[0] && dRows[0].detailAddress) {
+        const parsed = JSON.parse(dRows[0].detailAddress);
+        if (Array.isArray(parsed)) {
+          for (const did of parsed) {
+            if (did) deletedIds.add(String(did));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (ordersRes && ordersRes.ok) {
+    try {
+      const orderRows = await ordersRes.json();
+      if (Array.isArray(orderRows)) {
+        for (const ord of orderRows) {
+          if (!ord || !ord.id || deletedIds.has(String(ord.id))) continue;
+          const st = String(ord.status || '').trim();
+          if (!st || st === 'Đã hủy' || st === 'pending_payment') continue;
+
+          const items = Array.isArray(ord.items) ? ord.items : [];
+          for (const it of items) {
+            if (!it || !it.product) continue;
+            const qty = Math.max(1, Math.min(999, Math.round(Number(it.quantity) || 1)));
+            const baseId = String(it.product.baseProductId || it.product.id || '')
+              .split('__')[0]
+              .trim();
+            const s1Prod = String(it.product.comboSlot1Id || '')
+              .split('__')[0]
+              .trim();
+            const s2Prod = String(it.product.comboSlot2Id || '')
+              .split('__')[0]
+              .trim();
+
+            if (s1Prod && s2Prod) {
+              soldByProductId[s1Prod] = (soldByProductId[s1Prod] || 0) + qty;
+              soldByProductId[s2Prod] = (soldByProductId[s2Prod] || 0) + qty;
+              if (baseId && baseId.startsWith('combo_')) {
+                soldByProductId[baseId] = (soldByProductId[baseId] || 0) + qty;
+              }
+            } else if (baseId) {
+              const mult = it.product.selectedColorId === 'c_combo_2' ? 2 : 1;
+              soldByProductId[baseId] = (soldByProductId[baseId] || 0) + qty * mult;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  for (const [pid, revList] of Object.entries(storedRevsMap || {})) {
+    const cleanPid = String(pid || '').split('__')[0].trim();
+    if (!cleanPid) continue;
+    const merged = mergeProductReviewArrays(reviewsByProductId[cleanPid], revList);
+    if (merged.length > 0) {
+      reviewsByProductId[cleanPid] = merged;
+    }
+  }
+
+  if (prodRevsRes && prodRevsRes.ok) {
+    try {
+      const prodRows = await prodRevsRes.json();
+      if (Array.isArray(prodRows)) {
+        for (const pr of prodRows) {
+          if (!pr || !pr.id || !Array.isArray(pr.reviews) || pr.reviews.length === 0) {
+            continue;
+          }
+          const cleanPid = String(pr.id).split('__')[0].trim();
+          const merged = mergeProductReviewArrays(
+            reviewsByProductId[cleanPid],
+            pr.reviews
+          );
+          if (merged.length > 0) {
+            reviewsByProductId[cleanPid] = merged;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const payload = { soldByProductId, reviewsByProductId };
+  cachedPublicProductStats = { at: now, payload };
+  return payload;
+}
+
 function normalizeVnPhone(rawPhone) {
   return String(rawPhone || '')
     .replace(/[^0-9]/g, '')
@@ -1283,6 +1519,26 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
       });
     }
 
+    // 2B-0b. Authoritative Public Product Sold Counts & Real Customer Reviews (Zero PII)
+    if (action === 'public_product_stats') {
+      const wantFresh =
+        String(query.fresh || '') === '1' && checkLookupRateLimit(telemetry.ip);
+      const stats = await computePublicProductStatsServer(wantFresh);
+      if (!wantFresh) {
+        res.setHeader(
+          'Cache-Control',
+          'public, max-age=20, s-maxage=45, stale-while-revalidate=120'
+        );
+      } else {
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      return res.status(200).json({
+        success: true,
+        soldByProductId: stats.soldByProductId,
+        reviewsByProductId: stats.reviewsByProductId,
+      });
+    }
+
     // 2B-1. Admin Official Goship Locations Selector (Cities -> Districts -> Wards)
     if (action === 'goship_locations') {
       const authUser = await verifySupabaseUser(req);
@@ -1525,18 +1781,296 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
     return res.status(405).json({ success: false, error: 'Method Not Allowed' });
   }
 
-  // ─── 3. AUTHENTICATED ADMIN ACTIONS (CRAFTING PROGRESS & MANUAL GOSHIP SPX DISPATCH) ───
+  const rawBody =
+    typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+  const action = sanitizeTextServer(rawBody.action || '', 40);
   const authUser = await verifySupabaseUser(req);
+
+  // ─── 2C. VERIFIED PRODUCT REVIEW SUBMISSION & ADMIN REVIEW MODERATION ───────
+  if (
+    action === 'submit_product_review' ||
+    action === 'delete_product_review' ||
+    action === 'reply_product_review'
+  ) {
+    if (!authUser) {
+      return res.status(401).json({
+        success: false,
+        error: 'Vui lòng đăng nhập để gửi đánh giá sản phẩm.',
+      });
+    }
+
+    if (action === 'submit_product_review') {
+      const cleanRev = stripUnknownFieldsServer(rawBody, [
+        'productId',
+        'reviewId',
+        'rating',
+        'comment',
+        'userName',
+      ]);
+      const productId = sanitizeTextServer(
+        String(cleanRev.productId || '').split('__')[0],
+        80
+      );
+      const ratingNum = Math.max(
+        1,
+        Math.min(5, Math.round(Number(cleanRev.rating) || 5))
+      );
+      const comment = sanitizeTextServer(cleanRev.comment || '', 500);
+      const userName =
+        sanitizeTextServer(cleanRev.userName || 'Khách hàng', 80) || 'Khách hàng';
+      const reviewId =
+        sanitizeTextServer(cleanRev.reviewId || '', 80) ||
+        `rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      if (!productId || !comment || comment.length < 2) {
+        return res.status(400).json({
+          success: false,
+          error: 'Thông tin đánh giá sản phẩm chưa hợp lệ.',
+        });
+      }
+
+      // Verify that non-admin customer actually received a Completed ('Hoàn thành') order containing this product
+      if (!authUser.isAdmin) {
+        const cleanEmail = String(authUser.email || '').toLowerCase().trim();
+        const [byUidRes, byEmailRes] = await Promise.all([
+          fetch(
+            `${SUPABASE_URL}/rest/v1/orders?userId=eq.${encodeURIComponent(
+              authUser.id
+            )}&status=eq.${encodeURIComponent('Hoàn thành')}&select=id,items&limit=50`,
+            { headers: buildSupabaseServiceHeaders(authUser.accessToken) }
+          ).catch(() => null),
+          cleanEmail
+            ? fetch(
+                `${SUPABASE_URL}/rest/v1/orders?shippingAddress->>email=eq.${encodeURIComponent(
+                  cleanEmail
+                )}&status=eq.${encodeURIComponent('Hoàn thành')}&select=id,items&limit=50`,
+                { headers: buildSupabaseServiceHeaders(authUser.accessToken) }
+              ).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const completedOrders = [];
+        for (const rObj of [byUidRes, byEmailRes]) {
+          if (rObj && rObj.ok) {
+            const arr = await rObj.json().catch(() => []);
+            if (Array.isArray(arr)) completedOrders.push(...arr);
+          }
+        }
+
+        const boughtThisProduct = completedOrders.some((ord) => {
+          const items = Array.isArray(ord && ord.items) ? ord.items : [];
+          return items.some((it) => {
+            const p = (it && it.product) || {};
+            const bId = String(p.baseProductId || p.id || '').split('__')[0];
+            const s1 = String(p.comboSlot1Id || '').split('__')[0];
+            const s2 = String(p.comboSlot2Id || '').split('__')[0];
+            return bId === productId || s1 === productId || s2 === productId;
+          });
+        });
+
+        if (!boughtThisProduct) {
+          return res.status(403).json({
+            success: false,
+            error:
+              'Chỉ khách hàng đã nhận đơn hàng Hoàn thành có sản phẩm này mới có thể gửi đánh giá.',
+          });
+        }
+      }
+
+      const newReviewRecord = {
+        id: reviewId,
+        userId: 'verified_buyer',
+        userName,
+        rating: ratingNum,
+        comment,
+        date: new Date().toISOString(),
+      };
+
+      const [storedMap, prodRes] = await Promise.all([
+        fetchStoredProductReviewsMapServer(authUser.accessToken),
+        fetch(
+          `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(
+            productId
+          )}&select=id,reviews&limit=1`,
+          { headers: buildSupabaseServiceHeaders(authUser.accessToken) }
+        ).catch(() => null),
+      ]);
+
+      let existingProdReviews = [];
+      let prodRowExists = false;
+      if (prodRes && prodRes.ok) {
+        const pRows = await prodRes.json().catch(() => []);
+        if (Array.isArray(pRows) && pRows[0]) {
+          prodRowExists = true;
+          existingProdReviews = Array.isArray(pRows[0].reviews)
+            ? pRows[0].reviews
+            : [];
+        }
+      }
+
+      const mergedReviews = mergeProductReviewArrays(
+        [newReviewRecord],
+        mergeProductReviewArrays(storedMap[productId], existingProdReviews)
+      ).slice(0, 100);
+
+      const avgRating =
+        mergedReviews.length > 0
+          ? Math.round(
+              (mergedReviews.reduce((s, r) => s + Number(r.rating || 0), 0) /
+                mergedReviews.length) *
+                10
+            ) / 10
+          : 5;
+
+      storedMap[productId] = mergedReviews;
+      await Promise.all([
+        saveStoredProductReviewsMapServer(storedMap, authUser.accessToken),
+        prodRowExists
+          ? fetch(
+              `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(
+                productId
+              )}`,
+              {
+                method: 'PATCH',
+                headers: buildSupabaseServiceHeaders(authUser.accessToken, {
+                  'Content-Type': 'application/json',
+                  Prefer: 'return=minimal',
+                }),
+                body: JSON.stringify({
+                  reviews: mergedReviews,
+                  rating: avgRating,
+                }),
+              }
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      cachedPublicProductStats = { at: 0, payload: null };
+
+      return res.status(200).json({
+        success: true,
+        productId,
+        rating: avgRating,
+        reviews: mergedReviews,
+      });
+    }
+
+    // Admin Delete or Reply to a Product Review
+    if (!authUser.isAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: 'Chỉ Quản trị viên mới có quyền quản lý đánh giá.',
+      });
+    }
+
+    const cleanMod = stripUnknownFieldsServer(rawBody, [
+      'productId',
+      'reviewId',
+      'replyText',
+    ]);
+    const productId = sanitizeTextServer(
+      String(cleanMod.productId || '').split('__')[0],
+      80
+    );
+    const reviewId = sanitizeTextServer(cleanMod.reviewId || '', 80);
+    const replyText = sanitizeTextServer(cleanMod.replyText || '', 600);
+
+    if (!productId || !reviewId) {
+      return res.status(400).json({
+        success: false,
+        error: 'Thiếu mã sản phẩm hoặc mã đánh giá.',
+      });
+    }
+
+    const [storedMap, prodRes] = await Promise.all([
+      fetchStoredProductReviewsMapServer(authUser.accessToken),
+      fetch(
+        `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(
+          productId
+        )}&select=id,reviews&limit=1`,
+        { headers: buildSupabaseServiceHeaders(authUser.accessToken) }
+      ).catch(() => null),
+    ]);
+
+    let existingProdReviews = [];
+    let prodRowExists = false;
+    if (prodRes && prodRes.ok) {
+      const pRows = await prodRes.json().catch(() => []);
+      if (Array.isArray(pRows) && pRows[0]) {
+        prodRowExists = true;
+        existingProdReviews = Array.isArray(pRows[0].reviews)
+          ? pRows[0].reviews
+          : [];
+      }
+    }
+
+    let nextReviews = mergeProductReviewArrays(
+      storedMap[productId],
+      existingProdReviews
+    );
+    if (action === 'delete_product_review') {
+      nextReviews = nextReviews.filter((r) => r.id !== reviewId);
+    } else if (action === 'reply_product_review') {
+      nextReviews = nextReviews.map((r) =>
+        r.id === reviewId
+          ? {
+              ...r,
+              adminReply: replyText || undefined,
+              adminReplyDate: replyText ? new Date().toISOString() : undefined,
+            }
+          : r
+      );
+    }
+
+    const avgRating =
+      nextReviews.length > 0
+        ? Math.round(
+            (nextReviews.reduce((s, r) => s + Number(r.rating || 0), 0) /
+              nextReviews.length) *
+              10
+          ) / 10
+        : 5;
+
+    storedMap[productId] = nextReviews;
+    await Promise.all([
+      saveStoredProductReviewsMapServer(storedMap, authUser.accessToken),
+      prodRowExists
+        ? fetch(
+            `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(
+              productId
+            )}`,
+            {
+              method: 'PATCH',
+              headers: buildSupabaseServiceHeaders(authUser.accessToken, {
+                'Content-Type': 'application/json',
+                Prefer: 'return=minimal',
+              }),
+              body: JSON.stringify({
+                reviews: nextReviews,
+                rating: avgRating,
+              }),
+            }
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    cachedPublicProductStats = { at: 0, payload: null };
+
+    return res.status(200).json({
+      success: true,
+      productId,
+      rating: avgRating,
+      reviews: nextReviews,
+    });
+  }
+
+  // ─── 3. AUTHENTICATED ADMIN ACTIONS (CRAFTING PROGRESS & MANUAL GOSHIP SPX DISPATCH) ───
   if (!authUser || !authUser.isAdmin) {
     return res.status(403).json({
       success: false,
       error: 'Chỉ Quản trị viên mới có quyền thực hiện thao tác vận đơn này.',
     });
   }
-
-  const rawBody =
-    typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-  const action = sanitizeTextServer(rawBody.action || '', 40);
 
   // 3A. Save Admin Sender Pickup Warehouse Config (with strict validation & Goship verification)
   if (action === 'save_warehouse') {

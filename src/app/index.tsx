@@ -8,7 +8,6 @@ import { ProductCard } from '@/components/ProductCard';
 import { SectionHeader } from '@/components/SectionHeader';
 import { PUBLIC_SHOP_URL, ShareModal } from '@/components/ShareModal';
 import { HomeSkeleton } from '@/components/Skeleton';
-import { BOTTOM_NAV_SPACER } from '@/constants/layout';
 import {
     HOME_ALL_PRODUCTS,
     HOME_EMPTY_SUBTEXT,
@@ -19,7 +18,6 @@ import {
 } from '@/constants/strings';
 import {
     COLORS,
-    SHADOWS,
     SPACING
 } from '@/constants/theme';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -29,8 +27,13 @@ import { useProducts } from '@/store/ProductContext';
 import { useShop } from '@/store/ShopContext';
 import { Category, Product } from '@/types/product';
 import { getCategoryCraftLine, getCategoryLabel } from '@/utils/getCategoryEmoji';
+import {
+    getRealProductReviewStats,
+    getRealProductSoldCount,
+} from '@/utils/productMetrics';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
+    ArrowRight,
     CreditCard,
     Gift,
     Heart,
@@ -47,11 +50,12 @@ import {
     User as UserIcon,
     X,
 } from 'lucide-react-native';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     FlatList,
     Image,
     Platform,
+    Pressable,
     RefreshControl,
     ScrollView,
     StyleSheet,
@@ -60,11 +64,18 @@ import {
     TouchableOpacity,
     useWindowDimensions,
     View,
+    type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const GAP = 14;
-const MAX_CONTAINER_WIDTH = 1120;
+const GAP = 16;
+const MAX_CONTAINER_WIDTH = 1152;
+const EDITORIAL_SERIF_FONT = Platform.select({
+  web: "'Playfair Display', 'Lora', Georgia, 'Times New Roman', serif",
+  ios: 'Georgia',
+  android: 'serif',
+  default: 'Georgia',
+});
 
 type SortOption = 'popular' | 'price_asc' | 'price_desc' | 'rating';
 type MainLine = 'all' | 'len' | 'kem_nhung';
@@ -163,6 +174,31 @@ export default function HomeScreen() {
   const search = useDebounce(searchInput, 300);
   const [refreshing, setRefreshing] = useState(false);
   const [showShareWebModal, setShowShareWebModal] = useState(false);
+  // Seamless header: reveals a whisper-thin hairline only once the page is scrolled
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(() => (isDesktop ? 74 : 118));
+
+  // Ensure Vietnamese-ready Editorial Serif Google Fonts load immediately in both Expo Web dev & static export
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const linkId = 'tcl-editorial-serif-fonts';
+    if (document.getElementById(linkId)) return;
+    const link = document.createElement('link');
+    link.id = linkId;
+    link.rel = 'stylesheet';
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,500;0,600;0,700;1,500&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap';
+    document.head.appendChild(link);
+  }, []);
+
+  const handleHomeScroll = useCallback((e: any) => {
+    const y =
+      typeof e?.nativeEvent?.contentOffset?.y === 'number'
+        ? e.nativeEvent.contentOffset.y
+        : 0;
+    const next = y > 10;
+    if (next !== isScrolled) setIsScrolled(next);
+  }, [isScrolled]);
 
   // Deduplicate products by normalized name so identical DB entries don't repeat
   const uniqueProducts = useMemo(() => {
@@ -209,12 +245,39 @@ export default function HomeScreen() {
           p.tags.some((t) => t.toLowerCase().includes(q))
       );
     }
-    if (sortBy === 'price_asc') {
+    if (sortBy === 'popular') {
+      list.sort((a, b) => {
+        const soldDiff =
+          getRealProductSoldCount(b) - getRealProductSoldCount(a);
+        if (soldDiff !== 0) return soldDiff;
+        const revA = getRealProductReviewStats(a);
+        const revB = getRealProductReviewStats(b);
+        if (revB.reviewCount !== revA.reviewCount) {
+          return revB.reviewCount - revA.reviewCount;
+        }
+        return (revB.averageRating || 0) - (revA.averageRating || 0);
+      });
+    } else if (sortBy === 'price_asc') {
       list.sort((a, b) => a.price - b.price);
     } else if (sortBy === 'price_desc') {
       list.sort((a, b) => b.price - a.price);
     } else if (sortBy === 'rating') {
-      list.sort((a, b) => b.rating - a.rating);
+      list.sort((a, b) => {
+        const revA = getRealProductReviewStats(a);
+        const revB = getRealProductReviewStats(b);
+        if (revA.hasReviews !== revB.hasReviews) {
+          return revB.hasReviews ? 1 : -1;
+        }
+        if (revA.hasReviews && revB.hasReviews) {
+          const ratingDiff =
+            (revB.averageRating || 0) - (revA.averageRating || 0);
+          if (ratingDiff !== 0) return ratingDiff;
+          if (revB.reviewCount !== revA.reviewCount) {
+            return revB.reviewCount - revA.reviewCount;
+          }
+        }
+        return getRealProductSoldCount(b) - getRealProductSoldCount(a);
+      });
     }
     return list;
   }, [uniqueProducts, selectedMainLine, selectedCategory, search, sortBy]);
@@ -222,8 +285,17 @@ export default function HomeScreen() {
   const featuredProducts = useMemo(
     () =>
       [...uniqueProducts]
-        .filter((p) => p.rating >= 4.5)
-        .sort((a, b) => b.rating - a.rating)
+        .sort((a, b) => {
+          const soldDiff =
+            getRealProductSoldCount(b) - getRealProductSoldCount(a);
+          if (soldDiff !== 0) return soldDiff;
+          const revA = getRealProductReviewStats(a);
+          const revB = getRealProductReviewStats(b);
+          if (revA.hasReviews !== revB.hasReviews) {
+            return revB.hasReviews ? 1 : -1;
+          }
+          return (revB.averageRating || 0) - (revA.averageRating || 0);
+        })
         .slice(0, 10),
     [uniqueProducts]
   );
@@ -313,11 +385,37 @@ export default function HomeScreen() {
   );
 
   const containerMaxWidth = Math.min(windowWidth, MAX_CONTAINER_WIDTH);
+  const heroPrimaryProduct = featuredProducts[0] ?? uniqueProducts[0] ?? null;
+  const heroSecondaryProduct =
+    featuredProducts.find(
+      (p) => p.id !== heroPrimaryProduct?.id && Boolean(p.image)
+    ) ??
+    uniqueProducts.find(
+      (p) => p.id !== heroPrimaryProduct?.id && Boolean(p.image)
+    ) ??
+    null;
+  const heroSecondaryImage =
+    heroSecondaryProduct?.colorOptions?.find((c) => Boolean(c.image))?.image ??
+    heroSecondaryProduct?.image ??
+    null;
 
-  const ListHeader = (
-    <View style={[styles.constrainedContent, { width: containerMaxWidth, maxWidth: containerMaxWidth }]}>
-      {/* Unified Top Navbar (Desktop has inline Search Bar; Mobile stacks Search Bar cleanly below) */}
-      <View style={[styles.headerCard, isMobile && styles.headerCardMobile]}>
+  // Sticky full-width transparent navbar — inner container strictly shares max-w-6xl (1152px) + px-6 (24px)
+  // with the page body so Logo (left), Search (center), and Actions (right) align flush with every section below.
+  const TopNavBar = (
+    <View
+      style={[
+        styles.stickyHeaderOuter,
+        isScrolled && styles.stickyHeaderOuterScrolled,
+      ]}
+      onLayout={(e) => {
+        const h = Math.round(e.nativeEvent.layout.height);
+        if (h > 0 && h !== headerHeight) setHeaderHeight(h);
+      }}>
+      <View
+        style={[
+          styles.headerInner,
+          isMobile && styles.headerInnerMobile,
+        ]}>
         <View style={styles.headerTopRow}>
           <View style={[styles.brandBlock, isMobile && styles.brandBlockMobile]}>
             <Text style={styles.greeting} numberOfLines={1}>
@@ -334,7 +432,7 @@ export default function HomeScreen() {
               style={[styles.iconActionBtn, isMobile && styles.iconActionBtnMobile]}
               onPress={() => setShowShareWebModal(true)}
               activeOpacity={0.75}>
-              <Share2 size={isMobile ? 16 : 18} color={COLORS.darkText} />
+              <Share2 size={isMobile ? 16 : 18} color="#2C1E16" />
             </TouchableOpacity>
 
             {isAdmin ? (
@@ -344,7 +442,7 @@ export default function HomeScreen() {
                   style={[styles.loginPillBtn, isMobile && styles.loginPillBtnMobile]}
                   onPress={() => router.push('/add-product')}
                   activeOpacity={0.8}>
-                  <PlusCircle size={15} color="#3D2B1F" />
+                  <PlusCircle size={15} color="#FFFDF9" />
                   <Text style={[styles.loginPillText, isMobile && styles.loginPillTextMobile]}>
                     {isMobile ? 'Thêm' : '+ Thêm SP'}
                   </Text>
@@ -357,7 +455,7 @@ export default function HomeScreen() {
                       style={styles.iconActionBtn}
                       onPress={() => router.push('/manage-products')}
                       activeOpacity={0.75}>
-                      <Package size={19} color={COLORS.darkText} />
+                      <Package size={18} color="#2C1E16" />
                     </TouchableOpacity>
 
                     {/* Admin: Orders Button with Pending Badge */}
@@ -365,7 +463,7 @@ export default function HomeScreen() {
                       style={styles.iconActionBtn}
                       onPress={() => router.push('/orders')}
                       activeOpacity={0.75}>
-                      <ShoppingBag size={19} color={COLORS.darkText} />
+                      <ShoppingBag size={18} color="#2C1E16" />
                       {pendingOrdersCount > 0 && (
                         <View style={styles.badge}>
                           <Text style={styles.badgeText}>
@@ -381,11 +479,11 @@ export default function HomeScreen() {
               <>
                 {!isMobile && (
                   <TouchableOpacity
-                    style={styles.loginPillBtn}
+                    style={styles.navTextPillBtn}
                     onPress={() => router.push('/orders')}
                     activeOpacity={0.8}>
-                    <Truck size={15} color="#3D2B1F" />
-                    <Text style={styles.loginPillText}>Theo dõi đơn</Text>
+                    <Truck size={15} color="#2C1E16" />
+                    <Text style={styles.navTextPillLabel}>Theo dõi đơn</Text>
                   </TouchableOpacity>
                 )}
 
@@ -395,7 +493,7 @@ export default function HomeScreen() {
                     style={styles.iconActionBtn}
                     onPress={() => router.push('/favorites')}
                     activeOpacity={0.75}>
-                    <Heart size={19} color={COLORS.darkText} />
+                    <Heart size={18} color="#2C1E16" />
                     {favorites.length > 0 && (
                       <View style={[styles.badge, styles.favBadge]}>
                         <Text style={styles.badgeText}>
@@ -411,7 +509,7 @@ export default function HomeScreen() {
                   style={[styles.iconActionBtn, isMobile && styles.iconActionBtnMobile]}
                   onPress={() => router.push('/cart')}
                   activeOpacity={0.75}>
-                  <ShoppingCart size={isMobile ? 16 : 19} color={COLORS.darkText} />
+                  <ShoppingCart size={isMobile ? 16 : 18} color="#2C1E16" />
                   {cartCount > 0 && (
                     <View style={styles.badge}>
                       <Text style={styles.badgeText}>
@@ -429,7 +527,7 @@ export default function HomeScreen() {
                 style={[styles.userPill, isMobile && styles.userPillMobile]}
                 onPress={() => router.push('/profile')}
                 activeOpacity={0.8}>
-                <BrandAvatar size={isMobile ? 30 : 32} />
+                <BrandAvatar size={isMobile ? 28 : 30} />
                 {!isMobile && (
                   <Text style={styles.userPillName} numberOfLines={1}>
                     {isAdmin ? `Quản trị • ${user?.name || 'Admin'}` : user?.name || 'Tài khoản'}
@@ -441,7 +539,7 @@ export default function HomeScreen() {
                 style={[styles.loginPillBtn, isMobile && styles.loginPillBtnMobile]}
                 onPress={() => router.push('/login')}
                 activeOpacity={0.8}>
-                <UserIcon size={14} color="#3D2B1F" />
+                <UserIcon size={14} color="#FFFDF9" />
                 <Text style={[styles.loginPillText, isMobile && styles.loginPillTextMobile]}>
                   Đăng nhập
                 </Text>
@@ -452,78 +550,165 @@ export default function HomeScreen() {
 
         {!isDesktop && <View style={styles.mobileSearchWrap}>{SearchBarBlock}</View>}
       </View>
+    </View>
+  );
 
-      {/* Hero Banner & Service Strip */}
+  const ListHeader = (
+    <View style={[styles.constrainedContent, { width: containerMaxWidth, maxWidth: containerMaxWidth }]}>
+      {/* Editorial Cozy Boutique Hero & Slim Hairline USP Strip */}
       {showHeroAndFeatured && (
         <View style={[styles.heroSection, isMobile && styles.heroSectionMobile]}>
-          <View style={[styles.heroBanner, isMobile && styles.heroBannerMobile]}>
-            <View style={styles.heroContent}>
-              <View style={styles.heroBadge}>
-                <Sparkles size={12} color={COLORS.primary} />
-                <Text style={styles.heroBadgeText}>BỘ SƯU TẬP THỦ CÔNG MỚI</Text>
+          <View
+            style={[
+              styles.heroEditorialRow,
+              !isDesktop && styles.heroEditorialStack,
+            ]}>
+            {/* Geometric decorative large circles framing the Hero collage */}
+            <View style={styles.heroOrbFilled} />
+            <View style={styles.heroOrbRing} />
+
+            {/* Left Column (60%): Minimal badge, Serif headline, 2-line copy, Coffee-Brown CTA + 2 tags */}
+            <View
+              style={[
+                styles.heroContentCol,
+                isDesktop && styles.heroContentColDesktop,
+                styles.heroAbove,
+              ]}>
+              <View style={styles.heroEyebrow}>
+                <Sparkles size={12} color="#6B442A" />
+                <Text style={styles.heroEyebrowText}>
+                  BỘ SƯU TẬP THỦ CÔNG • TIỆM CUỘN LEN
+                </Text>
               </View>
-              <Text style={[styles.heroTitle, isMobile && styles.heroTitleMobile]}>
-                Đồ len thủ công xinh xắn,{'\n'}chăm chút từng chi tiết 🧶
+
+              <Text
+                style={[
+                  styles.heroTitle,
+                  isDesktop && styles.heroTitleDesktop,
+                  isMobile && styles.heroTitleMobile,
+                ]}>
+                Đồ len thủ công xinh xắn,{'\n'}chăm chút từng chi tiết
               </Text>
-              <Text style={[styles.heroSubtitle, isMobile && styles.heroSubtitleMobile]}>
-                Móc khoá, hoa trang trí, thú bông & phụ kiện làm từ sợi len và kẽm nhung cao cấp.
+
+              <Text
+                style={[
+                  styles.heroSubtitle,
+                  isMobile && styles.heroSubtitleMobile,
+                ]}
+                numberOfLines={2}>
+                Móc khoá, hoa kẽm nhung, thú bông & quà tặng đan tay tỉ mỉ từ sợi len mềm mịn cao cấp.
               </Text>
-              <View style={styles.heroPillsRow}>
-                <View style={styles.heroFeaturePill}>
-                  <HeartHandshake size={13} color={COLORS.primary} />
-                  <Text style={styles.heroFeatureText}>100% Thủ công</Text>
+
+              <View style={styles.heroCtaRow}>
+                <Pressable
+                  style={({ hovered, pressed }: any) => [
+                    styles.heroCtaBtn,
+                    isMobile && styles.heroCtaBtnMobile,
+                    hovered && styles.heroCtaBtnHover,
+                    pressed && { opacity: 0.9 },
+                  ]}
+                  onPress={scrollToCatalogSection}>
+                  <Text style={styles.heroCtaBtnText}>Khám phá tiệm len</Text>
+                  <ArrowRight size={15} color="#FFFDF9" strokeWidth={2.2} />
+                </Pressable>
+
+                <View style={styles.heroFeatureTag}>
+                  <HeartHandshake size={13} color="#6B442A" />
+                  <Text style={styles.heroFeatureTagText}>100% Thủ công</Text>
                 </View>
-                <View style={styles.heroFeaturePill}>
-                  <Gift size={13} color={COLORS.primary} />
-                  <Text style={styles.heroFeatureText}>Hộp quà & Thư tay</Text>
+
+                <View style={styles.heroFeatureTag}>
+                  <Gift size={13} color="#6B442A" />
+                  <Text style={styles.heroFeatureTagText}>Hộp quà & Thư tay</Text>
                 </View>
               </View>
             </View>
 
-            <View style={[styles.heroVisual, isDesktop && styles.heroVisualDesktop]}>
-              {/* Desktop: Mini Handcrafted Polaroid Showcase Card alongside Emblem */}
-              {isDesktop && featuredProducts[0]?.image ? (
-                <TouchableOpacity
-                  style={styles.heroPolaroidCard}
-                  onPress={() => router.push(`/product/${featuredProducts[0].id}`)}
-                  activeOpacity={0.85}>
-                  <View style={styles.heroPolaroidImgWrap}>
+            {/* Right Column (40%): Magazine Arch Collage — Large Arch Main Photo + Overlapping Secondary Photo + Round Shop Seal */}
+            <View
+              style={[
+                styles.heroCollageCol,
+                isDesktop && styles.heroCollageColDesktop,
+                !isDesktop && styles.heroCollageColCompact,
+                styles.heroAbove,
+              ]}>
+              <View
+                style={[
+                  styles.heroCollageCanvas,
+                  isMobile && styles.heroCollageCanvasMobile,
+                ]}>
+                {/* Main Arched Product Photo (rounded-t-full rounded-b-2xl) */}
+                {heroPrimaryProduct?.image ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.heroArchFrame,
+                      isMobile && styles.heroArchFrameMobile,
+                    ]}
+                    onPress={() => router.push(`/product/${heroPrimaryProduct.id}`)}
+                    activeOpacity={0.9}>
                     <Image
                       source={
-                        typeof featuredProducts[0].image === 'string'
-                          ? { uri: featuredProducts[0].image }
-                          : (featuredProducts[0].image as any)
+                        typeof heroPrimaryProduct.image === 'string'
+                          ? { uri: heroPrimaryProduct.image }
+                          : (heroPrimaryProduct.image as any)
                       }
-                      style={styles.heroPolaroidImg}
+                      style={styles.heroArchImg}
+                      resizeMode="cover"
+                    />
+                  </TouchableOpacity>
+                ) : (
+                  <View
+                    style={[
+                      styles.heroArchFrame,
+                      isMobile && styles.heroArchFrameMobile,
+                      styles.heroArchFallback,
+                    ]}>
+                    <Image
+                      source={require('../../assets/images/logo-shop.png')}
+                      style={styles.heroArchImg}
                       resizeMode="cover"
                     />
                   </View>
-                  <Text style={styles.heroPolaroidCaption} numberOfLines={1}>
-                    ✨ {featuredProducts[0].name}
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
+                )}
 
-              {/* Signature Tiệm Cuộn Len Artisan Medallion */}
-              <View style={[styles.heroCircleOuter, isMobile && styles.heroCircleOuterMobile]}>
-                <View style={[styles.heroCircleInner, isMobile && styles.heroCircleInnerMobile]}>
+                {/* Secondary Overlapping Product Photo (Bottom-Left) */}
+                {heroSecondaryProduct && heroSecondaryImage ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.heroSubPhotoCard,
+                      isMobile && styles.heroSubPhotoCardMobile,
+                    ]}
+                    onPress={() => router.push(`/product/${heroSecondaryProduct.id}`)}
+                    activeOpacity={0.9}>
+                    <Image
+                      source={
+                        typeof heroSecondaryImage === 'string'
+                          ? { uri: heroSecondaryImage }
+                          : (heroSecondaryImage as any)
+                      }
+                      style={styles.heroSubPhotoImg}
+                      resizeMode="cover"
+                    />
+                  </TouchableOpacity>
+                ) : null}
+
+                {/* Round Shop Medallion Seal (Bottom-Right) */}
+                <View
+                  style={[
+                    styles.heroLogoSeal,
+                    isMobile && styles.heroLogoSealMobile,
+                  ]}>
                   <Image
                     source={require('../../assets/images/logo-shop.png')}
-                    style={styles.heroLogoImage}
+                    style={styles.heroLogoSealImg}
                     resizeMode="cover"
                   />
-                </View>
-                <View style={[styles.heroFloatPill, styles.heroFloatPillTop]}>
-                  <Text style={styles.heroFloatPillText}>🧶 Đan tay</Text>
-                </View>
-                <View style={[styles.heroFloatPill, styles.heroFloatPillBottom]}>
-                  <Text style={styles.heroFloatPillText}>🌸 Kẽm nhung</Text>
                 </View>
               </View>
             </View>
           </View>
 
-          {/* Role-Adaptive Bar: Admin gets Quick Management Bar; Client gets Service Highlights Bar */}
+          {/* Ultra-Slim Hairline USP Strip (border-y border-stone-200/70 py-4) — Role-Adaptive */}
           {isAdmin ? (
             <View style={[styles.trustBar, isMobile && styles.trustBarMobile]}>
               <TouchableOpacity
@@ -537,11 +722,11 @@ export default function HomeScreen() {
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
                     {isMobile ? `${uniqueProducts.length} SP` : `Kho hàng (${uniqueProducts.length} SP)`}
                   </Text>
-                  {!isMobile && <Text style={styles.trustSub}>Bấm để quản lý & sửa giá</Text>}
+                  {!isMobile && <Text style={styles.trustSub}>Quản lý & sửa giá</Text>}
                 </View>
-                </TouchableOpacity>
-                <View style={styles.trustDivider} />
-                <TouchableOpacity
+              </TouchableOpacity>
+              <View style={styles.trustDivider} />
+              <TouchableOpacity
                 style={[styles.trustItem, isMobile && styles.trustItemMobile]}
                 onPress={() => router.push('/orders')}
                 activeOpacity={0.75}>
@@ -550,13 +735,13 @@ export default function HomeScreen() {
                 </View>
                 <View style={styles.trustTextWrap}>
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
-                    {isMobile ? `${orders.length} Đơn` : `Đơn hàng (${pendingOrdersCount} chờ xử lý)`}
+                    {isMobile ? `${orders.length} Đơn` : `Đơn hàng (${pendingOrdersCount} chờ)`}
                   </Text>
-                  {!isMobile && <Text style={styles.trustSub}>Duyệt & cập nhật giao hàng</Text>}
+                  {!isMobile && <Text style={styles.trustSub}>Duyệt & giao hàng</Text>}
                 </View>
-                </TouchableOpacity>
-                <View style={styles.trustDivider} />
-                <TouchableOpacity
+              </TouchableOpacity>
+              <View style={styles.trustDivider} />
+              <TouchableOpacity
                 style={[styles.trustItem, isMobile && styles.trustItemMobile]}
                 onPress={() => router.push('/payment-methods')}
                 activeOpacity={0.75}>
@@ -567,52 +752,48 @@ export default function HomeScreen() {
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
                     {isMobile ? 'Thanh toán' : 'Cấu hình thanh toán'}
                   </Text>
-                  {!isMobile && <Text style={styles.trustSub}>Ngân hàng, QR, MoMo & COD</Text>}
+                  {!isMobile && <Text style={styles.trustSub}>QR, Ngân hàng & COD</Text>}
                 </View>
-                </TouchableOpacity>
-                </View>
-                ) : (
-                <View style={[styles.trustBar, isMobile && styles.trustBarMobile]}>
-                <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={[styles.trustBar, isMobile && styles.trustBarMobile]}>
+              <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
                 <View style={styles.trustIconWrap}>
-                  <Truck size={15} color="#3D2B1F" />
+                  <Truck size={15} color="#6B442A" />
                 </View>
                 <View style={styles.trustTextWrap}>
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
                     {isMobile ? 'Giao toàn quốc' : 'Giao hàng toàn quốc'}
                   </Text>
-                  {!isMobile && (
-                    <Text style={styles.trustSub}>
-                      Set Quà Tặng Đặc Biệt (+25k) và Freeship cho đơn từ 299k
-                    </Text>
-                  )}
+                  {!isMobile && <Text style={styles.trustSub}>Freeship đơn từ 299k</Text>}
                 </View>
-                </View>
-                <View style={styles.trustDivider} />
-                <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
+              </View>
+              <View style={styles.trustDivider} />
+              <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
                 <View style={styles.trustIconWrap}>
-                  <HeartHandshake size={15} color="#3D2B1F" />
+                  <HeartHandshake size={15} color="#6B442A" />
                 </View>
                 <View style={styles.trustTextWrap}>
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
                     Len mềm mịn
                   </Text>
-                  {!isMobile && <Text style={styles.trustSub}>An toàn & bền màu theo năm tháng</Text>}
+                  {!isMobile && <Text style={styles.trustSub}>An toàn & bền màu</Text>}
                 </View>
-                </View>
-                <View style={styles.trustDivider} />
-                <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
+              </View>
+              <View style={styles.trustDivider} />
+              <View style={[styles.trustItem, isMobile && styles.trustItemMobile]}>
                 <View style={styles.trustIconWrap}>
-                  <Gift size={15} color="#3D2B1F" />
+                  <Gift size={15} color="#6B442A" />
                 </View>
                 <View style={styles.trustTextWrap}>
                   <Text style={[styles.trustTitle, isMobile && styles.trustTitleMobile]}>
                     {isMobile ? 'Đặt theo mẫu' : 'Nhận đặt theo mẫu'}
                   </Text>
-                  {!isMobile && <Text style={styles.trustSub}>Tùy chỉnh màu sắc & kích thước</Text>}
+                  {!isMobile && <Text style={styles.trustSub}>Tùy chỉnh màu & kích thước</Text>}
                 </View>
-                </View>
-                </View>
+              </View>
+            </View>
           )}
         </View>
       )}
@@ -763,7 +944,7 @@ export default function HomeScreen() {
       </View>
 
       {/* Main Catalog Filter & Sort Toolbar */}
-      <View style={styles.catalogToolbar}>
+      <View style={[styles.catalogToolbar, { marginTop: 18 }]}>
         <SectionHeader
           title={
             selectedMainLine === 'kem_nhung' && selectedCategory === 'All'
@@ -891,9 +1072,9 @@ export default function HomeScreen() {
   }, []);
 
   const ListFooter = (
-    <View style={[styles.footerOuter, { width: containerMaxWidth, maxWidth: containerMaxWidth, alignSelf: 'center' }]}>
+    <View style={styles.footerOuter}>
       {hasMore && filteredProducts.length > 0 && (
-        <View style={styles.constrainedContent}>
+        <View style={[styles.constrainedContent, { width: containerMaxWidth, maxWidth: containerMaxWidth }]}>
           <TouchableOpacity style={styles.loadMoreBtn} onPress={handleEndReached}>
             <Text style={styles.loadMoreText}>Xem thêm sản phẩm</Text>
           </TouchableOpacity>
@@ -903,7 +1084,6 @@ export default function HomeScreen() {
         onSelectCategory={setSelectedCategory}
         onScrollToTop={handleScrollToTop}
       />
-      <View style={{ height: BOTTOM_NAV_SPACER }} />
     </View>
   );
 
@@ -919,6 +1099,18 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
+      {/* Warm Beige & Latte Vertical Gradient + Decorative Geometric Large Orbs/Circles */}
+      <View style={styles.meshLayer}>
+        <View style={styles.meshBase} />
+        <View style={styles.bgCircleTopRight} />
+        <View style={styles.bgCircleTopRightRing} />
+        <View style={styles.bgCircleUpperLeft} />
+        <View style={styles.bgCircleMidLeft} />
+        <View style={styles.bgCircleMidRightRing} />
+      </View>
+
+      {TopNavBar}
+
       <FlatList
         ref={flatListRef}
         key={`grid-${numColumns}`}
@@ -934,14 +1126,16 @@ export default function HomeScreen() {
             ? [styles.columnWrapper, isMobile && styles.columnWrapperMobile]
             : undefined
         }
-        contentContainerStyle={
-          filteredProducts.length === 0 ? styles.listContent : undefined
-        }
+        contentContainerStyle={[
+          filteredProducts.length === 0 ? styles.listContent : undefined,
+          { paddingTop: headerHeight },
+        ]}
         showsVerticalScrollIndicator={false}
         initialNumToRender={12}
         maxToRenderPerBatch={8}
         windowSize={11}
         scrollEventThrottle={16}
+        onScroll={handleHomeScroll}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
@@ -970,17 +1164,108 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: COLORS.cream,
-    overflow: 'hidden',
+    backgroundColor: '#E9DCCB',
   },
   scroll: {
     flex: 1,
+  },
+  ambientWrap: {
+    flex: 1,
+  },
+  meshLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    overflow: 'hidden',
+    pointerEvents: 'none',
+  },
+  // Warm Beige & Latte smooth vertical linear-gradient (#E9DCCB -> #F4ECE1 -> #FAF6F0 -> #EDE1D1)
+  meshBase: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: '#F4ECE1',
+    ...Platform.select<ViewStyle>({
+      web: {
+        backgroundImage:
+          'linear-gradient(180deg, #E9DCCB 0%, #EFE4D6 26%, #F4ECE1 54%, #FAF6F0 84%, #EDE1D1 100%)',
+      } as any,
+      default: {},
+    }),
+  },
+  // Decorative Big Circles (220px - 480px) — clean geometric soft orbs & fine architectural outline rings
+  bgCircleTopRight: {
+    position: 'absolute',
+    top: -110,
+    right: -90,
+    width: 460,
+    height: 460,
+    borderRadius: 230,
+    backgroundColor: '#D8C3A8',
+    opacity: 0.42,
+    ...Platform.select<ViewStyle>({
+      web: { filter: 'blur(3px)' } as any,
+      default: {},
+    }),
+  },
+  bgCircleTopRightRing: {
+    position: 'absolute',
+    top: 40,
+    right: 110,
+    width: 310,
+    height: 310,
+    borderRadius: 155,
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+    borderColor: 'rgba(201, 179, 151, 0.48)',
+  },
+  bgCircleUpperLeft: {
+    position: 'absolute',
+    top: 90,
+    left: -120,
+    width: 280,
+    height: 280,
+    borderRadius: 140,
+    backgroundColor: '#DECBB5',
+    opacity: 0.36,
+    ...Platform.select<ViewStyle>({
+      web: { filter: 'blur(2px)' } as any,
+      default: {},
+    }),
+  },
+  bgCircleMidLeft: {
+    position: 'absolute',
+    top: '44%' as any,
+    left: -150,
+    width: 420,
+    height: 420,
+    borderRadius: 210,
+    backgroundColor: '#E3D4C0',
+    opacity: 0.38,
+    ...Platform.select<ViewStyle>({
+      web: { filter: 'blur(3px)' } as any,
+      default: {},
+    }),
+  },
+  bgCircleMidRightRing: {
+    position: 'absolute',
+    top: '56%' as any,
+    right: -80,
+    width: 260,
+    height: 260,
+    borderRadius: 130,
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+    borderColor: 'rgba(201, 179, 151, 0.44)',
   },
   constrainedContent: {
     width: '100%',
     maxWidth: MAX_CONTAINER_WIDTH,
     alignSelf: 'center',
-    overflow: 'hidden',
   },
   listContent: {
     flexGrow: 1,
@@ -989,35 +1274,59 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: MAX_CONTAINER_WIDTH,
     alignSelf: 'center',
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: 24,
     gap: GAP,
   },
   columnWrapperMobile: {
     paddingHorizontal: 12,
     gap: 10,
   },
-  headerCard: {
-    marginHorizontal: SPACING.lg,
-    marginTop: SPACING.sm,
-    marginBottom: SPACING.sm,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 22,
-    backgroundColor: '#F3ECE2',
-    borderWidth: 1,
-    borderColor: '#E5D6C5',
+  // Sticky full-width Header bar: warm frosted sand-beige glass (bg-[#E9DCCB]/75 backdrop-blur-md)
+  stickyHeaderOuter: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    width: '100%',
+    zIndex: 30,
+    backgroundColor: 'rgba(233, 220, 203, 0.76)',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(107, 68, 42, 0)',
+    ...Platform.select<ViewStyle>({
+      web: {
+        backdropFilter: 'blur(14px)',
+        WebkitBackdropFilter: 'blur(14px)',
+        transitionProperty: 'border-bottom-color, background-color, box-shadow',
+        transitionDuration: '220ms',
+      } as any,
+      default: {},
+    }),
   },
-  headerCardMobile: {
-    marginHorizontal: 12,
+  stickyHeaderOuterScrolled: {
+    backgroundColor: 'rgba(244, 236, 225, 0.88)',
+    borderBottomColor: 'rgba(107, 68, 42, 0.14)',
+    shadowColor: '#3D2B1F',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  headerInner: {
+    width: '100%',
+    maxWidth: MAX_CONTAINER_WIDTH,
+    alignSelf: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+  },
+  headerInnerMobile: {
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 18,
   },
   headerTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 14,
+    gap: 16,
   },
   brandBlock: {
     flexShrink: 0,
@@ -1027,38 +1336,63 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   greeting: {
-    fontSize: 11.5,
-    color: COLORS.mediumText,
+    fontSize: 11,
+    color: '#6B5344',
     fontWeight: '600',
-    letterSpacing: 0.1,
+    letterSpacing: 0.2,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     flexShrink: 0,
   },
   iconActionBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#FFFDF9',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#E2D2C0',
-    ...SHADOWS.small,
+    borderColor: 'rgba(44, 30, 22, 0.08)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 1,
   },
   iconActionBtnMobile: {
-    width: 36,
-    height: 36,
+    width: 35,
+    height: 35,
     borderRadius: 18,
+  },
+  navTextPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(44, 30, 22, 0.09)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  navTextPillLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2C1E16',
   },
   badge: {
     position: 'absolute',
     top: -3,
     right: -4,
-    backgroundColor: COLORS.error,
+    backgroundColor: '#A93A3A',
     borderRadius: 10,
     minWidth: 18,
     height: 18,
@@ -1067,7 +1401,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   favBadge: {
-    backgroundColor: '#8C684C',
+    backgroundColor: '#7C3A30',
   },
   badgeText: {
     color: COLORS.white,
@@ -1078,13 +1412,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#FFFDF9',
+    backgroundColor: '#FFFFFF',
     padding: 4,
-    paddingRight: 10,
-    borderRadius: 24,
+    paddingRight: 11,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#E2D2C0',
-    ...SHADOWS.small,
+    borderColor: 'rgba(44, 30, 22, 0.09)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 1,
   },
   userPillMobile: {
     padding: 3,
@@ -1092,31 +1430,34 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   userPillName: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: COLORS.darkText,
-    maxWidth: 110,
+    color: '#2C1E16',
+    maxWidth: 115,
   },
   loginPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#D8C3AD',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#C4AA90',
-    ...SHADOWS.small,
+    backgroundColor: '#3D2B1F',
+    paddingHorizontal: 15,
+    paddingVertical: 9.5,
+    borderRadius: 999,
+    borderWidth: 0,
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 2,
   },
   loginPillBtnMobile: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 8,
   },
   loginPillText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#3D2B1F',
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#FFFDF9',
   },
   loginPillTextMobile: {
     fontSize: 12,
@@ -1127,249 +1468,359 @@ const styles = StyleSheet.create({
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFDF9',
-    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 999,
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 3,
     gap: 8,
-    borderWidth: 1.5,
-    borderColor: '#E2D2C0',
+    borderWidth: 1,
+    borderColor: 'rgba(44, 30, 22, 0.12)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
   },
   searchContainerDesktop: {
     flex: 1,
-    maxWidth: 420,
+    maxWidth: 440,
   },
   searchContainerMobile: {
     width: '100%',
   },
   searchContainerFocused: {
-    borderColor: '#8C684C',
+    borderColor: '#7C3A30',
   },
   searchIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: '#F3ECE2',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#F7F1E8',
     alignItems: 'center',
     justifyContent: 'center',
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
-    color: COLORS.darkText,
+    minWidth: 0,
+    fontSize: 13.5,
+    color: '#2C1E16',
     paddingVertical: 7,
   },
   clearSearchBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     backgroundColor: '#F3ECE2',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Editorial Hero — flush with max-w-6xl px-6 (24px desktop, 12px mobile), zero outer box
   heroSection: {
-    marginHorizontal: SPACING.lg,
-    marginTop: 4,
-    marginBottom: 8,
-    gap: 10,
+    paddingHorizontal: 24,
+    paddingTop: 22,
+    paddingBottom: 6,
+    gap: 22,
   },
   heroSectionMobile: {
-    marginHorizontal: 12,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 4,
+    gap: 16,
   },
-  heroBanner: {
+  heroEditorialRow: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#D8C3AD',
-    borderRadius: 24,
-    padding: 22,
-    borderWidth: 1,
-    borderColor: '#C9B199',
-    overflow: 'hidden',
-    ...SHADOWS.small,
+    gap: 36,
+    paddingVertical: 6,
   },
-  heroBannerMobile: {
-    padding: 16,
-    borderRadius: 20,
+  heroEditorialStack: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 20,
+    paddingVertical: 2,
   },
-  heroContent: {
-    flex: 1,
-    paddingRight: 12,
-    gap: 7,
+  heroOrbFilled: {
+    position: 'absolute',
+    top: -18,
+    right: 26,
+    width: 310,
+    height: 310,
+    borderRadius: 155,
+    backgroundColor: '#D8C3A8',
+    opacity: 0.36,
+    pointerEvents: 'none',
+    ...Platform.select<ViewStyle>({
+      web: { filter: 'blur(2px)' } as any,
+      default: {},
+    }),
   },
-  heroBadge: {
+  heroOrbRing: {
+    position: 'absolute',
+    bottom: -24,
+    right: 170,
+    width: 224,
+    height: 224,
+    borderRadius: 112,
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+    borderColor: 'rgba(201, 179, 151, 0.48)',
+    pointerEvents: 'none',
+  },
+  heroAbove: {
+    position: 'relative',
+  },
+  heroContentCol: {
+    gap: 12,
+  },
+  heroContentColDesktop: {
+    flex: 6,
+    paddingRight: 8,
+  },
+  heroEyebrow: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: 5,
-    backgroundColor: '#FAF5EE',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 14,
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#E6D7C5',
+    borderColor: 'rgba(201, 179, 151, 0.5)',
   },
-  heroBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#5C4332',
-    letterSpacing: 0.6,
+  heroEyebrowText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#6B442A',
+    letterSpacing: 1.1,
   },
   heroTitle: {
-    fontSize: 23,
-    fontWeight: '900',
+    fontFamily: EDITORIAL_SERIF_FONT,
+    fontSize: 32,
+    fontWeight: '700',
     color: '#3D2B1F',
-    lineHeight: 29,
-    letterSpacing: -0.3,
+    lineHeight: 40,
+    letterSpacing: -0.4,
+  },
+  heroTitleDesktop: {
+    fontSize: 40,
+    lineHeight: 50,
+    letterSpacing: -0.6,
   },
   heroTitleMobile: {
-    fontSize: 18.5,
-    lineHeight: 24,
+    fontSize: 26,
+    lineHeight: 33,
+    letterSpacing: -0.3,
   },
   heroSubtitle: {
-    fontSize: 13.5,
-    color: '#5C4332',
-    lineHeight: 19,
+    fontSize: 14.5,
+    color: '#5C4537',
+    lineHeight: 22,
+    maxWidth: 500,
   },
   heroSubtitleMobile: {
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 19.5,
   },
-  heroPillsRow: {
+  heroCtaRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 4,
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
   },
-  heroFeaturePill: {
+  // Warm coffee-brown primary CTA (#6B442A, hover #573520)
+  heroCtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#6B442A',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 999,
+    shadowColor: '#3D2415',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 3,
+    ...Platform.select<ViewStyle>({
+      web: {
+        transitionProperty: 'background-color, transform, box-shadow',
+        transitionDuration: '200ms',
+        cursor: 'pointer',
+      } as any,
+      default: {},
+    }),
+  },
+  heroCtaBtnHover: {
+    backgroundColor: '#573520',
+  },
+  heroCtaBtnMobile: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  heroCtaBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#FFFDF9',
+    letterSpacing: 0.2,
+  },
+  // Clean warm cream-beige tags aligned with Beige & Latte palette
+  heroFeatureTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#FAF5EE',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#E6D7C5',
+    borderColor: 'rgba(226, 213, 195, 0.85)',
   },
-  heroFeatureText: {
+  heroFeatureTagText: {
     fontSize: 11.5,
     fontWeight: '700',
     color: '#3D2B1F',
   },
-  heroVisual: {
-    alignItems: 'center',
+  // Right Column (40%): Magazine Editorial Arch Collage
+  heroCollageCol: {
+    alignItems: 'flex-end',
     justifyContent: 'center',
   },
-  heroVisualDesktop: {
-    flexDirection: 'row',
+  heroCollageColDesktop: {
+    flex: 4,
+  },
+  heroCollageColCompact: {
     alignItems: 'center',
-    gap: 16,
   },
-  heroPolaroidCard: {
-    width: 112,
-    backgroundColor: '#FFFDF9',
-    borderRadius: 16,
-    padding: 6,
-    paddingBottom: 8,
-    borderWidth: 1,
-    borderColor: '#E6D7C5',
-    transform: [{ rotate: '-4deg' }],
-    ...SHADOWS.small,
-  },
-  heroPolaroidImgWrap: {
-    width: '100%',
-    height: 86,
-    borderRadius: 11,
-    overflow: 'hidden',
-    backgroundColor: '#F3ECE2',
-  },
-  heroPolaroidImg: {
-    width: '100%',
-    height: '100%',
-  },
-  heroPolaroidCaption: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#3D2B1F',
-    marginTop: 5,
-    textAlign: 'center',
-  },
-  heroCircleOuter: {
-    width: 118,
-    height: 118,
-    borderRadius: 59,
-    backgroundColor: 'rgba(255, 253, 249, 0.52)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 253, 249, 0.85)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  heroCollageCanvas: {
+    width: 340,
+    height: 296,
     position: 'relative',
-  },
-  heroCircleOuterMobile: {
-    width: 86,
-    height: 86,
-    borderRadius: 43,
-  },
-  heroCircleInner: {
-    width: 98,
-    height: 98,
-    borderRadius: 49,
-    backgroundColor: '#FAF5EE',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     justifyContent: 'center',
+  },
+  heroCollageCanvasMobile: {
+    width: 280,
+    height: 224,
+  },
+  // Main arched product portrait (rounded-t-full rounded-b-2xl)
+  heroArchFrame: {
+    width: 228,
+    height: 278,
+    borderTopLeftRadius: 114,
+    borderTopRightRadius: 114,
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
+    backgroundColor: '#FFFFFF',
+    padding: 5,
+    marginRight: 18,
     overflow: 'hidden',
-    borderWidth: 2,
-    borderColor: '#FFFDF9',
-    ...SHADOWS.small,
+    borderWidth: 1,
+    borderColor: 'rgba(44, 30, 22, 0.08)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.09,
+    shadowRadius: 20,
+    elevation: 4,
   },
-  heroCircleInnerMobile: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+  heroArchFrameMobile: {
+    width: 176,
+    height: 212,
+    borderTopLeftRadius: 88,
+    borderTopRightRadius: 88,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    marginRight: 14,
   },
-  heroLogoImage: {
+  heroArchFallback: {
+    backgroundColor: '#F6EFE6',
+  },
+  heroArchImg: {
     width: '100%',
     height: '100%',
+    borderTopLeftRadius: 108,
+    borderTopRightRadius: 108,
+    borderBottomLeftRadius: 14,
+    borderBottomRightRadius: 14,
   },
-  heroFloatPill: {
+  // Overlapping secondary product photo (bottom-left)
+  heroSubPhotoCard: {
     position: 'absolute',
-    backgroundColor: '#FFFDF9',
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
-    borderRadius: 12,
+    left: 6,
+    bottom: 12,
+    width: 114,
+    height: 124,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    padding: 4,
     borderWidth: 1,
-    borderColor: '#E2D2C0',
-    ...SHADOWS.small,
+    borderColor: 'rgba(44, 30, 22, 0.08)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.11,
+    shadowRadius: 16,
+    elevation: 5,
   },
-  heroFloatPillTop: {
-    top: -4,
-    right: -8,
+  heroSubPhotoCardMobile: {
+    left: 4,
+    bottom: 8,
+    width: 88,
+    height: 96,
+    borderRadius: 14,
   },
-  heroFloatPillBottom: {
-    bottom: -4,
-    left: -10,
+  heroSubPhotoImg: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 12,
   },
-  heroFloatPillText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#3D2B1F',
+  // Circular boutique logo seal (bottom-right)
+  heroLogoSeal: {
+    position: 'absolute',
+    right: 0,
+    bottom: 14,
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#FFFFFF',
+    padding: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(44, 30, 22, 0.1)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 5,
+    overflow: 'hidden',
   },
+  heroLogoSealMobile: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    bottom: 10,
+  },
+  heroLogoSealImg: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 999,
+  },
+  // Ultra-slim USP bar: hairline borders top & bottom (border-y border-stone-200/70 py-4)
   trustBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F3ECE2',
-    borderRadius: 18,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: '#E5D6C5',
+    backgroundColor: 'transparent',
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: 'rgba(130, 112, 98, 0.2)',
+    paddingVertical: 14,
+    paddingHorizontal: 4,
   },
   trustBarMobile: {
-    paddingHorizontal: 8,
     paddingVertical: 10,
-    borderRadius: 15,
+    paddingHorizontal: 2,
   },
   trustItem: {
     flex: 1,
@@ -1377,7 +1828,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 10,
   },
   trustItemMobile: {
     flexDirection: 'column',
@@ -1388,38 +1839,40 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   trustIconWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 9,
-    backgroundColor: '#D8C3AD',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderWidth: 1,
+    borderColor: 'rgba(226, 213, 195, 0.8)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   trustTitle: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#3D2B1F',
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#2C1E16',
   },
   trustTitleMobile: {
     fontSize: 11,
     textAlign: 'center',
   },
   trustSub: {
-    fontSize: 11,
-    color: '#7A5C45',
+    fontSize: 11.5,
+    color: '#6B5344',
     marginTop: 1,
   },
   trustDivider: {
     width: 1,
     height: 24,
-    backgroundColor: '#DFCBB5',
-    marginHorizontal: 6,
+    backgroundColor: 'rgba(130, 112, 98, 0.2)',
+    marginHorizontal: 10,
   },
   featuredSection: {
-    marginTop: 2,
+    marginTop: 10,
   },
   featuredRow: {
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: 24,
     gap: GAP,
   },
   featuredRowMobile: {
@@ -1427,12 +1880,12 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   catalogToolbar: {
-    marginTop: 4,
+    marginTop: 10,
     marginBottom: 6,
   },
   sortRow: {
-    paddingHorizontal: SPACING.lg,
-    paddingBottom: 10,
+    paddingHorizontal: 24,
+    paddingBottom: 12,
     gap: 8,
     alignItems: 'center',
   },
@@ -1448,27 +1901,31 @@ const styles = StyleSheet.create({
   sortLabelText: {
     fontSize: 12.5,
     fontWeight: '700',
-    color: COLORS.mediumText,
+    color: '#6B5344',
   },
   sortChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 7,
-    borderRadius: 14,
-    backgroundColor: '#FFFDF9',
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
-    borderColor: '#E5D6C5',
+    borderColor: 'rgba(226, 213, 195, 0.75)',
+    ...Platform.select<ViewStyle>({
+      web: { backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' } as any,
+      default: {},
+    }),
   },
   sortChipActive: {
-    backgroundColor: '#3D2B1F',
-    borderColor: '#3D2B1F',
+    backgroundColor: '#6B442A',
+    borderColor: '#6B442A',
   },
   sortChipText: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.mediumText,
+    color: '#5C4537',
   },
   sortChipTextActive: {
-    color: '#FAF5EE',
+    color: '#FFFFFF',
     fontWeight: '700',
   },
   empty: {
@@ -1482,40 +1939,40 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 18,
     fontWeight: '700',
-    color: COLORS.mediumText,
+    color: '#2C1E16',
   },
   emptySubtext: {
     fontSize: 14,
-    color: COLORS.lightText,
+    color: '#6B5344',
     marginTop: SPACING.xs,
   },
   resetFilterBtn: {
     marginTop: 14,
-    backgroundColor: '#D8C3AD',
+    backgroundColor: '#7C3A30',
     paddingHorizontal: 18,
     paddingVertical: 10,
-    borderRadius: 16,
+    borderRadius: 999,
   },
   resetFilterText: {
     fontSize: 13.5,
-    fontWeight: '800',
-    color: '#3D2B1F',
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   loadMoreBtn: {
-    backgroundColor: '#F3ECE2',
-    marginHorizontal: SPACING.lg,
-    borderRadius: 16,
-    paddingVertical: 14,
+    backgroundColor: '#FFFFFF',
+    marginHorizontal: 24,
+    borderRadius: 14,
+    paddingVertical: 13,
     alignItems: 'center',
     marginTop: SPACING.md,
-    borderWidth: 1.5,
-    borderColor: '#D8C3AD',
+    borderWidth: 1,
+    borderColor: 'rgba(44, 30, 22, 0.12)',
     marginBottom: SPACING.xl,
   },
   loadMoreText: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
-    color: '#3D2B1F',
+    color: '#2C1E16',
   },
   footerOuter: {
     width: '100%',
@@ -1525,7 +1982,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: MAX_CONTAINER_WIDTH,
     alignSelf: 'center',
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: 24,
     marginTop: SPACING.md,
     borderRadius: 28,
     overflow: 'hidden',
@@ -1536,13 +1993,14 @@ const styles = StyleSheet.create({
   },
   mainLineSection: {
     flexDirection: 'row',
-    gap: 10,
-    paddingHorizontal: SPACING.lg,
-    marginTop: 6,
-    marginBottom: 10,
+    gap: 12,
+    paddingHorizontal: 24,
+    marginTop: 22,
+    marginBottom: 12,
   },
   mainLineSectionMobile: {
     flexWrap: 'wrap',
+    paddingHorizontal: 12,
     gap: 8,
   },
   mainLineCard: {
@@ -1551,32 +2009,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#FFFDF9',
-    borderRadius: 18,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderWidth: 1.5,
-    borderColor: '#E5D6C5',
-    ...SHADOWS.small,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(226, 213, 195, 0.75)',
+    shadowColor: '#2C1E16',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 1,
+    ...Platform.select<ViewStyle>({
+      web: { backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' } as any,
+      default: {},
+    }),
   },
   mainLineCardMobile: {
     minWidth: '47%',
     paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingVertical: 10,
   },
   mainLineCardActive: {
-    backgroundColor: '#EADACA',
-    borderColor: '#7A5C45',
+    backgroundColor: '#EFE4D6',
+    borderColor: '#6B442A',
   },
   mainLineCardActivePink: {
-    backgroundColor: '#F9E6EC',
-    borderColor: '#C47D90',
+    backgroundColor: '#EFE4D6',
+    borderColor: '#7C4D34',
   },
   mainLineEmojiCircle: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: '#F3ECE2',
+    backgroundColor: '#F7F1E8',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1588,17 +2054,17 @@ const styles = StyleSheet.create({
   },
   mainLineTitle: {
     fontSize: 13.5,
-    fontWeight: '800',
-    color: '#4A3728',
+    fontWeight: '700',
+    color: '#2C1E16',
   },
   mainLineTitleActive: {
-    color: '#2B1D12',
-    fontWeight: '900',
+    color: '#2C1E16',
+    fontWeight: '800',
   },
   mainLineSub: {
     fontSize: 11.5,
-    color: '#846D5B',
+    color: '#6B5344',
     marginTop: 1,
-    fontWeight: '600',
+    fontWeight: '500',
   },
 });

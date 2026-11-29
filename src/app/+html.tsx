@@ -62,6 +62,14 @@ export default function Root({ children }: PropsWithChildren) {
         <link rel="manifest" href="/site.webmanifest" />
         <link rel="canonical" href="https://www.tiemcuonlen.shop/" />
 
+        {/* Editorial Serif Font (Vietnamese support) */}
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,500;0,600;0,700;1,500&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap"
+          rel="stylesheet"
+        />
+
         {/* OpenGraph / Social Preview */}
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="Tiệm Cuộn Len" />

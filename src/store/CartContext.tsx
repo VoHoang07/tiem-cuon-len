@@ -3,7 +3,7 @@ import {
     isCuratedComboProductId,
 } from '@/data/comboCatalog';
 import { MOCK_PRODUCTS } from '@/data/products';
-import { supabase } from '@/services/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl } from '@/services/supabase';
 import { useAuth } from '@/store/AuthContext';
 import { useProducts } from '@/store/ProductContext';
 import { CartItem, Product } from '@/types/product';
@@ -292,7 +292,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const localCart = hydrateCartFromStorage();
     let baseItems: CartItem[] = localCart !== null ? localCart : [];
 
-    if (localCart === null && baseItems.length === 0) {
+    if (localCart === null && baseItems.length === 0 && supabaseUrl && supabaseAnonKey) {
       const { data } = await supabase
         .from('cart_items')
         .select('productId, quantity')
@@ -433,7 +433,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const syncCartToSupabase = useCallback(
     async (productId: string, quantity: number | null) => {
-      if (!user) return;
+      if (!user || !supabaseUrl || !supabaseAnonKey) return;
       try {
         if (quantity === null || quantity <= 0) {
           await supabase
@@ -656,7 +656,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
-    if (user) {
+    if (user && supabaseUrl && supabaseAnonKey) {
       supabase
         .from('cart_items')
         .delete()

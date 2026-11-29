@@ -6,6 +6,7 @@ import {
 import { COLORS, SHADOWS, SPACING } from '@/constants/theme';
 import { useAuth } from '@/store/AuthContext';
 import { useOrders } from '@/store/OrderContext';
+import { useShop } from '@/store/ShopContext';
 import type { Order, OrderStatus } from '@/types/order';
 import { formatVND } from '@/utils/formatCurrency';
 import {
@@ -78,6 +79,7 @@ export default function OrdersScreen() {
     rescueOrdersManual,
   } = useOrders();
   const { user, role, isAuthenticated } = useAuth();
+  const { refreshProductStats } = useShop();
   const [refreshing, setRefreshing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<OrderFilterKey>('ALL');
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
@@ -292,10 +294,14 @@ export default function OrdersScreen() {
   const handleDelete = (order: Order) => {
     if (confirmDeleteId === order.id) {
       setConfirmDeleteId(null);
-      deleteOrder(order.id).catch((err) => {
-        if (__DEV__) console.error('[DELETE FAILED]', err);
-        Alert.alert('Lỗi', 'Không thể xoá đơn hàng. Vui lòng thử lại.');
-      });
+      deleteOrder(order.id)
+        .then(() => {
+          void refreshProductStats(true);
+        })
+        .catch((err) => {
+          if (__DEV__) console.error('[DELETE FAILED]', err);
+          Alert.alert('Lỗi', 'Không thể xoá đơn hàng. Vui lòng thử lại.');
+        });
     } else {
       setConfirmDeleteId(order.id);
       setTimeout(() => {
@@ -820,7 +826,9 @@ export default function OrdersScreen() {
                       delete copy[item.id];
                       return copy;
                     });
-                    void updateOrderStatus(item.id, nextStatus);
+                    void updateOrderStatus(item.id, nextStatus).then(() => {
+                      void refreshProductStats(true);
+                    });
                   }}
                   activeOpacity={0.8}>
                   <ArrowRightCircle size={15} color="#3D2B1F" />

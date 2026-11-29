@@ -1,6 +1,7 @@
 import { MOCK_PRODUCTS } from '@/data/products';
 import {
     buildSupabasePublicHeaders,
+    ensureClientSupabaseAuthHeaders,
     supabase,
     supabaseAnonKey,
     supabaseUrl,
@@ -12,6 +13,13 @@ import {
     DEFAULT_SHOP_CATEGORIES,
     setDynamicCategoriesRegistry,
 } from '@/utils/getCategoryEmoji';
+import {
+    aggregateSoldCountsFromOrders,
+    filterRealProductReviews,
+    getRealProductReviewStats,
+    getRealProductSoldCount,
+    mergeUniqueProductReviews,
+} from '@/utils/productMetrics';
 import {
     sanitizeMultilineText,
     sanitizeText,
@@ -913,6 +921,7 @@ async function getSupabaseAuthBearer(): Promise<string> {
 }
 
 async function upsertProductToSupabase(dbProduct: ReturnType<typeof toDbProduct>): Promise<boolean> {
+  if (!supabaseUrl || !supabaseAnonKey) return false;
   let productsTableOk = false;
   try {
     const { error } = await supabase.from('products').upsert(dbProduct, { onConflict: 'id' });
@@ -978,6 +987,7 @@ async function upsertProductToSupabase(dbProduct: ReturnType<typeof toDbProduct>
   }
 
 async function deleteProductFromSupabase(id: string): Promise<void> {
+  if (!supabaseUrl || !supabaseAnonKey) return;
   try {
     const { error } = await supabase.from('products').delete().eq('id', id);
     if (!error) {
@@ -1013,6 +1023,7 @@ async function deleteProductFromSupabase(id: string): Promise<void> {
 
 interface ProductContextType {
   products: Product[];
+  productSoldCounts: Record<string, number>;
   shopReviews: Review[];
   shopCategories: ShopCategoryItem[];
   isLoading: boolean;
@@ -1022,6 +1033,13 @@ interface ProductContextType {
   updateProduct: (id: string, product: Product) => Promise<void>;
   removeProduct: (id: string) => void;
   addReview: (productId: string, review: Review) => void;
+  removeProductReview: (productId: string, reviewId: string) => void;
+  replyToProductReview: (
+    productId: string,
+    reviewId: string,
+    replyText: string
+  ) => void;
+  refreshProductStats: (forceFresh?: boolean) => Promise<void>;
   addShopReview: (review: Review) => void;
   removeShopReview: (reviewId: string) => void;
   replyToShopReview: (reviewId: string, replyText: string) => void;
@@ -1035,7 +1053,241 @@ interface ProductContextType {
   refetchProducts: () => Promise<void>;
   ensureProductVariantsHydrated: (productId: string) => Promise<void>;
   importProductsFromRawData: (rawText: string) => Promise<number>;
+}
+
+const PRODUCT_SOLD_COUNTS_CACHE_KEY = 'tcl_product_sold_counts_v1';
+const PRODUCT_REVIEWS_MAP_CACHE_KEY = 'tcl_product_reviews_map_v1';
+const PRODUCT_REVIEWS_ROW_ID = 'tcl_product_reviews_v1';
+
+function loadCachedSoldCounts(): Record<string, number> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRODUCT_SOLD_COUNTS_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const out: Record<string, number> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            const n = Math.floor(Number(v) || 0);
+            if (k && n >= 0) out[k] = n;
+          }
+          return out;
+        }
+      }
+    }
+  } catch {
+    // ignore
   }
+  return {};
+}
+
+function saveCachedSoldCounts(map: Record<string, number>) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        PRODUCT_SOLD_COUNTS_CACHE_KEY,
+        JSON.stringify(map || {})
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function loadCachedProductReviewsMap(): Record<string, Review[]> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRODUCT_REVIEWS_MAP_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const out: Record<string, Review[]> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            const cleaned = filterRealProductReviews(v);
+            if (k && cleaned.length > 0) out[k] = cleaned;
+          }
+          return out;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveCachedProductReviewsMap(map: Record<string, Review[]>) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        PRODUCT_REVIEWS_MAP_CACHE_KEY,
+        JSON.stringify(map || {})
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchPublicProductStatsRemote(forceFresh = false): Promise<{
+  soldByProductId: Record<string, number>;
+  reviewsByProductId: Record<string, Review[]>;
+} | null> {
+  // 1. Primary Authoritative Server Endpoint (Zero PII, 45s Edge/Serverless Cache)
+  if (typeof window !== 'undefined') {
+    try {
+      const url = `/api/shipping-tracker?action=public_product_stats${
+        forceFresh ? '&fresh=1' : ''
+      }`;
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: forceFresh ? 'no-store' : 'default',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success) {
+          const cleanReviewsMap: Record<string, Review[]> = {};
+          const rawRevs = data.reviewsByProductId || {};
+          for (const [pid, list] of Object.entries(rawRevs)) {
+            const cleaned = filterRealProductReviews(list);
+            if (pid && cleaned.length > 0) {
+              cleanReviewsMap[pid] = cleaned;
+            }
+          }
+          const cleanSoldMap: Record<string, number> = {};
+          const rawSold = data.soldByProductId || {};
+          for (const [pid, cnt] of Object.entries(rawSold)) {
+            const n = Math.floor(Number(cnt) || 0);
+            if (pid && n >= 0) cleanSoldMap[pid] = n;
+          }
+          return {
+            soldByProductId: cleanSoldMap,
+            reviewsByProductId: cleanReviewsMap,
+          };
+        }
+      }
+    } catch {
+      // Fall through to local dev Supabase fallback
+    }
+  }
+
+  // 2. Fallback for local Expo Web dev server (`localhost:8081` without `/api` serverless functions)
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+  try {
+    const headers = buildSupabasePublicHeaders();
+    const [ordersRes, deletedRes, revsRes] = await Promise.all([
+      fetch(
+        `${supabaseUrl}/rest/v1/orders?select=id,status,items&limit=400`,
+        { cache: 'no-store', headers }
+      ).catch(() => null),
+      fetch(
+        `${supabaseUrl}/rest/v1/addresses?id=eq.tcl_deleted_orders_v1&select=detailAddress&limit=1`,
+        { cache: 'no-store', headers }
+      ).catch(() => null),
+      fetch(
+        `${supabaseUrl}/rest/v1/addresses?id=eq.${PRODUCT_REVIEWS_ROW_ID}&select=detailAddress&limit=1`,
+        { cache: 'no-store', headers }
+      ).catch(() => null),
+    ]);
+
+    const deletedSet = new Set<string>();
+    if (deletedRes && deletedRes.ok) {
+      const dRows = await deletedRes.json().catch(() => []);
+      if (Array.isArray(dRows) && dRows[0]?.detailAddress) {
+        const parsed = JSON.parse(dRows[0].detailAddress);
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) {
+            if (id) deletedSet.add(String(id));
+          }
+        }
+      }
+    }
+
+    let soldByProductId: Record<string, number> = {};
+    if (ordersRes && ordersRes.ok) {
+      const orderRows = await ordersRes.json().catch(() => []);
+      if (Array.isArray(orderRows)) {
+        soldByProductId = aggregateSoldCountsFromOrders(orderRows, deletedSet);
+      }
+    }
+
+    const reviewsByProductId: Record<string, Review[]> = {};
+    if (revsRes && revsRes.ok) {
+      const rRows = await revsRes.json().catch(() => []);
+      if (Array.isArray(rRows) && rRows[0]?.detailAddress) {
+        const parsed = JSON.parse(rRows[0].detailAddress);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [pid, list] of Object.entries(parsed)) {
+            const cleaned = filterRealProductReviews(list);
+            if (pid && cleaned.length > 0) {
+              reviewsByProductId[pid] = cleaned;
+            }
+          }
+        }
+      }
+    }
+
+    return { soldByProductId, reviewsByProductId };
+  } catch {
+    return null;
+  }
+}
+
+async function syncProductReviewsFallbackToSupabase(
+  map: Record<string, Review[]>,
+  productId: string,
+  productReviews: Review[]
+): Promise<void> {
+  if (!supabaseUrl || !supabaseAnonKey) return;
+  try {
+    const bearer = await getSupabaseAuthBearer();
+    const avgRating =
+      productReviews.length > 0
+        ? Math.round(
+            (productReviews.reduce((s, r) => s + Number(r.rating || 0), 0) /
+              productReviews.length) *
+              10
+          ) / 10
+        : 5;
+    await Promise.all([
+      fetch(`${supabaseUrl}/rest/v1/addresses?on_conflict=id`, {
+        method: 'POST',
+        headers: buildSupabasePublicHeaders(bearer, {
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        }),
+        body: JSON.stringify({
+          id: PRODUCT_REVIEWS_ROW_ID,
+          userId: SHOP_REVIEWS_HOLDER_USER,
+          fullName: SHOP_REVIEWS_PARTITION,
+          phone: '__TCL_PRODUCT_REVIEWS_V1__',
+          city: 'HCM',
+          district: new Date().toISOString(),
+          ward: 'REVIEWS_SYNC',
+          detailAddress: JSON.stringify(map || {}),
+          isDefault: false,
+        }),
+      }).catch(() => null),
+      fetch(
+        `${supabaseUrl}/rest/v1/products?id=eq.${encodeURIComponent(productId)}`,
+        {
+          method: 'PATCH',
+          headers: buildSupabasePublicHeaders(bearer, {
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          }),
+          body: JSON.stringify({
+            reviews: productReviews,
+            rating: avgRating,
+          }),
+        }
+      ).catch(() => null),
+    ]);
+  } catch {
+    // ignore
+  }
+}
 
 const SHOP_CATEGORIES_CACHE_KEY = 'tcl_shop_categories_v1';
 const SHOP_CATEGORIES_ROW_ID = 'tcl_shop_categories_v1';
@@ -1553,6 +1805,12 @@ const ProductContext = createContext<ProductContextType | null>(null);
 export function ProductProvider({ children }: { children: ReactNode }) {
   const { role } = useAuth();
   const [products, setProducts] = useState<Product[]>(() => loadCachedProducts());
+  const [productSoldCounts, setProductSoldCounts] = useState<
+    Record<string, number>
+  >(() => loadCachedSoldCounts());
+  const [extraReviewsMap, setExtraReviewsMap] = useState<
+    Record<string, Review[]>
+  >(() => loadCachedProductReviewsMap());
   const [shopReviews, setShopReviews] = useState<Review[]>(() => loadCachedShopReviews());
   const [shopCategories, setShopCategories] = useState<ShopCategoryItem[]>(() =>
     loadCachedShopCategories()
@@ -1561,6 +1819,74 @@ export function ProductProvider({ children }: { children: ReactNode }) {
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(0);
   const idbHydrationPromiseRef = useRef<Promise<void> | null>(null);
+  const lastStatsFetchTsRef = useRef<number>(0);
+
+  const refreshProductStats = useCallback(async (forceFresh = false) => {
+    const now = Date.now();
+    if (!forceFresh && now - lastStatsFetchTsRef.current < 15_000) {
+      return;
+    }
+    lastStatsFetchTsRef.current = now;
+    const remote = await fetchPublicProductStatsRemote(forceFresh);
+    if (!remote) return;
+
+    setProductSoldCounts((prev) => {
+      const nextJson = JSON.stringify(remote.soldByProductId);
+      if (nextJson === JSON.stringify(prev)) return prev;
+      saveCachedSoldCounts(remote.soldByProductId);
+      return remote.soldByProductId;
+    });
+
+    setExtraReviewsMap((prev) => {
+      const mergedMap: Record<string, Review[]> = { ...remote.reviewsByProductId };
+      // Preserve any locally-added reviews not yet flushed if server had none for a key
+      for (const [pid, localList] of Object.entries(prev)) {
+        if (!mergedMap[pid] && Array.isArray(localList) && localList.length > 0) {
+          mergedMap[pid] = localList;
+        } else if (mergedMap[pid] && Array.isArray(localList) && localList.length > 0) {
+          mergedMap[pid] = mergeUniqueProductReviews(mergedMap[pid], localList);
+        }
+      }
+      if (JSON.stringify(mergedMap) === JSON.stringify(prev)) return prev;
+      saveCachedProductReviewsMap(mergedMap);
+      return mergedMap;
+    });
+  }, []);
+
+  // Sync authoritative sold counts & verified product reviews on mount + focus (throttled 2 min per Rule #14)
+  useEffect(() => {
+    let mounted = true;
+    void refreshProductStats(false);
+
+    const interval = setInterval(() => {
+      if (
+        !mounted ||
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      void refreshProductStats(false);
+    }, 300_000);
+
+    let lastFocusStatsSync = Date.now();
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusStatsSync < 120_000) return;
+      lastFocusStatsSync = now;
+      void refreshProductStats(false);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onFocus);
+    }
+
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocus);
+      }
+    };
+  }, [refreshProductStats]);
 
   // Sync shop categories from IndexedDB & Supabase partition
   useEffect(() => {
@@ -1880,6 +2206,10 @@ export function ProductProvider({ children }: { children: ReactNode }) {
 
   const fetchProducts = useCallback(
     async (pageNum: number = 0): Promise<Product[] | null> => {
+      if (!supabaseUrl || !supabaseAnonKey) {
+        setHasMore(false);
+        return null;
+      }
       const from = pageNum * PAGE_SIZE;
       const to = from + PAGE_SIZE - 1;
       // Stage 1: Fetch lightweight catalog metadata (~4 KB, < 0.5s on mobile) without multi-MB Base64 blobs
@@ -2231,6 +2561,7 @@ export function ProductProvider({ children }: { children: ReactNode }) {
 
   const refetchProducts = useCallback(async () => {
     setPage(0);
+    void refreshProductStats(true);
     const [data, remoteRescuedList] = await Promise.all([
       fetchProducts(0),
       fetchRemoteRescuedProducts(),
@@ -2261,7 +2592,7 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       setProducts(merged);
       saveCachedProducts(merged);
     }
-  }, [fetchProducts]);
+  }, [fetchProducts, refreshProductStats]);
 
   const addProduct = useCallback(async (product: Product) => {
     if (role !== 'admin') return;
@@ -2326,24 +2657,251 @@ export function ProductProvider({ children }: { children: ReactNode }) {
     if (!validated.success || !validated.data || !baseId) return;
     const sanitizedReview: Review = {
       id: sanitizeText(review.id || `rev_${Date.now()}`, 60),
+      userId: 'verified_buyer',
       userName: validated.data.userName,
       rating: validated.data.rating,
       comment: validated.data.comment,
-      date: sanitizeText(review.date || new Date().toLocaleDateString('vi-VN'), 30),
+      date: sanitizeText(review.date || new Date().toISOString(), 40),
     };
+
+    let nextMergedForProduct: Review[] = [sanitizedReview];
+    setExtraReviewsMap((prev) => {
+      const mergedList = mergeUniqueProductReviews(
+        [sanitizedReview],
+        prev[baseId]
+      ).slice(0, 100);
+      nextMergedForProduct = mergedList;
+      const nextMap = { ...prev, [baseId]: mergedList };
+      saveCachedProductReviewsMap(nextMap);
+      return nextMap;
+    });
+
     setProducts((prev) => {
       const next = prev.map((p) => {
         if (p.id !== baseId) return p;
-        const newReviews = [sanitizedReview, ...p.reviews];
-        const avgRating = newReviews.reduce((sum, r) => sum + r.rating, 0) / newReviews.length;
-        const updated = { ...p, reviews: newReviews, rating: Math.round(avgRating * 10) / 10 };
-        upsertProductToSupabase(toDbProduct(updated)).catch(() => {});
-        return updated;
+        const newReviews = mergeUniqueProductReviews([sanitizedReview], p.reviews);
+        const avgRating =
+          newReviews.reduce((sum, r) => sum + r.rating, 0) / newReviews.length;
+        return {
+          ...p,
+          reviews: newReviews,
+          rating: Math.round(avgRating * 10) / 10,
+        };
       });
       saveCachedProducts(next);
       return next;
     });
+
+    // Persist authoritatively via `/api/shipping-tracker` (`submit_product_review`) so non-admin customers
+    // never hit PostgreSQL `products` INSERT RLS block and MOCK_PRODUCTS reviews sync across all devices!
+    void (async () => {
+      let syncedViaApi = false;
+      if (typeof window !== 'undefined') {
+        try {
+          const authHeaders = await ensureClientSupabaseAuthHeaders();
+          const res = await fetch('/api/shipping-tracker', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: authHeaders,
+            body: JSON.stringify({
+              action: 'submit_product_review',
+              productId: baseId,
+              reviewId: sanitizedReview.id,
+              rating: sanitizedReview.rating,
+              comment: sanitizedReview.comment,
+              userName: sanitizedReview.userName,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.success && Array.isArray(data.reviews)) {
+              syncedViaApi = true;
+              const serverClean = filterRealProductReviews(data.reviews);
+              setExtraReviewsMap((prev) => {
+                const nextMap = { ...prev, [baseId]: serverClean };
+                saveCachedProductReviewsMap(nextMap);
+                return nextMap;
+              });
+            }
+          }
+        } catch {
+          // fall through to direct Supabase fallback
+        }
+      }
+      if (!syncedViaApi) {
+        const snapshot = {
+          ...loadCachedProductReviewsMap(),
+          [baseId]: nextMergedForProduct,
+        };
+        await syncProductReviewsFallbackToSupabase(
+          snapshot,
+          baseId,
+          nextMergedForProduct
+        );
+      }
+    })();
   }, []);
+
+  const removeProductReview = useCallback(
+    (productId: string, reviewId: string) => {
+      if (role !== 'admin') return;
+      const baseId = sanitizeText(String(productId || '').split('__')[0], 80);
+      if (!baseId || !reviewId) return;
+
+      let remainingForProduct: Review[] = [];
+      setExtraReviewsMap((prev) => {
+        const filtered = (prev[baseId] || []).filter((r) => r.id !== reviewId);
+        remainingForProduct = filtered;
+        const nextMap = { ...prev };
+        if (filtered.length > 0) nextMap[baseId] = filtered;
+        else delete nextMap[baseId];
+        saveCachedProductReviewsMap(nextMap);
+        return nextMap;
+      });
+
+      setProducts((prev) => {
+        const next = prev.map((p) => {
+          if (p.id !== baseId) return p;
+          const newReviews = (p.reviews || []).filter((r) => r.id !== reviewId);
+          remainingForProduct = mergeUniqueProductReviews(
+            remainingForProduct,
+            newReviews
+          );
+          const avgRating =
+            newReviews.length > 0
+              ? Math.round(
+                  (newReviews.reduce((sum, r) => sum + r.rating, 0) /
+                    newReviews.length) *
+                    10
+                ) / 10
+              : 5;
+          return { ...p, reviews: newReviews, rating: avgRating };
+        });
+        saveCachedProducts(next);
+        return next;
+      });
+
+      void (async () => {
+        let syncedViaApi = false;
+        if (typeof window !== 'undefined') {
+          try {
+            const authHeaders = await ensureClientSupabaseAuthHeaders();
+            const res = await fetch('/api/shipping-tracker', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: authHeaders,
+              body: JSON.stringify({
+                action: 'delete_product_review',
+                productId: baseId,
+                reviewId,
+              }),
+            });
+            if (res.ok) syncedViaApi = true;
+          } catch {
+            // fall through
+          }
+        }
+        if (!syncedViaApi) {
+          const snapshot = loadCachedProductReviewsMap();
+          if (remainingForProduct.length > 0) {
+            snapshot[baseId] = remainingForProduct;
+          } else {
+            delete snapshot[baseId];
+          }
+          await syncProductReviewsFallbackToSupabase(
+            snapshot,
+            baseId,
+            remainingForProduct
+          );
+        }
+      })();
+    },
+    [role]
+  );
+
+  const replyToProductReview = useCallback(
+    (productId: string, reviewId: string, replyText: string) => {
+      if (role !== 'admin') return;
+      const baseId = sanitizeText(String(productId || '').split('__')[0], 80);
+      if (!baseId || !reviewId) return;
+      const cleanReply = sanitizeMultilineText(replyText || '', 600);
+      const replyDate = cleanReply ? new Date().toISOString() : undefined;
+
+      let updatedListForProduct: Review[] = [];
+      setExtraReviewsMap((prev) => {
+        const nextList = (prev[baseId] || []).map((r) =>
+          r.id === reviewId
+            ? {
+                ...r,
+                adminReply: cleanReply || undefined,
+                adminReplyDate: replyDate,
+              }
+            : r
+        );
+        updatedListForProduct = nextList;
+        const nextMap = { ...prev, [baseId]: nextList };
+        saveCachedProductReviewsMap(nextMap);
+        return nextMap;
+      });
+
+      setProducts((prev) => {
+        const next = prev.map((p) => {
+          if (p.id !== baseId) return p;
+          const newReviews = (p.reviews || []).map((r) =>
+            r.id === reviewId
+              ? {
+                  ...r,
+                  adminReply: cleanReply || undefined,
+                  adminReplyDate: replyDate,
+                }
+              : r
+          );
+          updatedListForProduct = mergeUniqueProductReviews(
+            newReviews,
+            updatedListForProduct
+          );
+          return { ...p, reviews: newReviews };
+        });
+        saveCachedProducts(next);
+        return next;
+      });
+
+      void (async () => {
+        let syncedViaApi = false;
+        if (typeof window !== 'undefined') {
+          try {
+            const authHeaders = await ensureClientSupabaseAuthHeaders();
+            const res = await fetch('/api/shipping-tracker', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: authHeaders,
+              body: JSON.stringify({
+                action: 'reply_product_review',
+                productId: baseId,
+                reviewId,
+                replyText: cleanReply,
+              }),
+            });
+            if (res.ok) syncedViaApi = true;
+          } catch {
+            // fall through
+          }
+        }
+        if (!syncedViaApi) {
+          const snapshot = {
+            ...loadCachedProductReviewsMap(),
+            [baseId]: updatedListForProduct,
+          };
+          await syncProductReviewsFallbackToSupabase(
+            snapshot,
+            baseId,
+            updatedListForProduct
+          );
+        }
+      })();
+    },
+    [role]
+  );
 
   const addShopReview = useCallback((review: Review) => {
     const validated = validateReviewSchema(review);
@@ -2497,9 +3055,27 @@ export function ProductProvider({ children }: { children: ReactNode }) {
     syncShopCategoriesToSupabase(defaults).catch(() => {});
   }, [role]);
 
+  const enrichedProducts = useMemo(() => {
+    return products.map((p) => {
+      const mergedRevs = mergeUniqueProductReviews(
+        extraReviewsMap[p.id],
+        p.reviews
+      );
+      const revStats = getRealProductReviewStats({ reviews: mergedRevs });
+      const soldCount = getRealProductSoldCount(p, productSoldCounts);
+      return {
+        ...p,
+        soldCount,
+        reviews: revStats.reviews,
+        rating: revStats.averageRating !== null ? revStats.averageRating : 5,
+      };
+    });
+  }, [products, productSoldCounts, extraReviewsMap]);
+
   const contextValue = useMemo(
     () => ({
-      products,
+      products: enrichedProducts,
+      productSoldCounts,
       shopReviews,
       shopCategories,
       isLoading: !loaded,
@@ -2509,6 +3085,9 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       updateProduct,
       removeProduct,
       addReview,
+      removeProductReview,
+      replyToProductReview,
+      refreshProductStats,
       addShopReview,
       removeShopReview,
       replyToShopReview,
@@ -2518,9 +3097,10 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       refetchProducts,
       ensureProductVariantsHydrated,
       importProductsFromRawData,
-      }),
-      [
-      products,
+    }),
+    [
+      enrichedProducts,
+      productSoldCounts,
       shopReviews,
       shopCategories,
       loaded,
@@ -2530,6 +3110,9 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       updateProduct,
       removeProduct,
       addReview,
+      removeProductReview,
+      replyToProductReview,
+      refreshProductStats,
       addShopReview,
       removeShopReview,
       replyToShopReview,
@@ -2539,7 +3122,7 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       refetchProducts,
       ensureProductVariantsHydrated,
       importProductsFromRawData,
-      ]
+    ]
   );
 
   return (
