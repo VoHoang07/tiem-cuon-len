@@ -309,7 +309,7 @@ export function formatShippingSlipForClipboard(order: Order): string {
           : '0₫ (Khách ĐÃ CHUYỂN KHOẢN QR xác nhận - Điền số 0)'
     }`,
     `🛡️ Ô "Khai giá" (Giá trị hàng): ${formatVND(itemsValue || order.total)}`,
-    `⚖️ Cân nặng gợi ý: 250g • Loại hàng: Đồ chơi / Quà tặng`,
+    `⚖️ Cân nặng & Kích thước gợi ý: ${addr?.parcelWeightGrams || 200}g (${addr?.parcelLengthCm || 10}×${addr?.parcelWidthCm || 10}×${addr?.parcelHeightCm || 8} cm) • Loại hàng: Đồ chơi / Quà tặng`,
     `🧶 Sản phẩm (${order.items.reduce((s, i) => s + i.quantity, 0)} món): ${itemsText}`,
     addr?.bonusGiftProductName
       ? `🎀 QUÀ TẶNG KÈM CẦN BỎ VÀO HỘP (Mã ${addr.promoCode || 'VD25'}): +01 ${addr.bonusGiftProductName} (0₫)`
@@ -389,10 +389,10 @@ export function exportOrdersToGoshipCsv(orders: Order[]): boolean {
       addr?.detailAddress || '',
       codAmount,
       itemsValue,
-      250,
-      15,
-      15,
-      10,
+      addr?.parcelWeightGrams || 200,
+      addr?.parcelLengthCm || 10,
+      addr?.parcelWidthCm || 10,
+      addr?.parcelHeightCm || 8,
       'Người gửi trả (Shop trả)',
       'Cho xem hàng không thử',
       `${itemsText}${bonusGiftText}${noteText}`,
@@ -799,10 +799,17 @@ export async function updateAdminCraftingProgress(params: {
 
 export async function quoteAdminGoshipRates(
   orderId: string,
-  weightGrams: number
+  weightGrams: number,
+  dimensions?: { lengthCm?: number; widthCm?: number; heightCm?: number }
 ): Promise<{
   ok: boolean;
   codAmount?: number;
+  weightGrams?: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  volumetricWeightGrams?: number;
+  billableWeightGrams?: number;
   warehouse?: AdminGoshipWarehouse;
   resolvedFrom?: { city: string; district: string; ward: string; street?: string };
   resolvedTo?: { city: string; district: string; ward: string };
@@ -818,6 +825,9 @@ export async function quoteAdminGoshipRates(
         action: 'goship_quote_spx',
         orderId,
         weightGrams,
+        lengthCm: dimensions?.lengthCm ?? 10,
+        widthCm: dimensions?.widthCm ?? 10,
+        heightCm: dimensions?.heightCm ?? 8,
       }),
     });
     const json = await res.json();
@@ -827,6 +837,12 @@ export async function quoteAdminGoshipRates(
     return {
       ok: true,
       codAmount: Number(json.codAmount || 0),
+      weightGrams: Number(json.weightGrams || weightGrams),
+      lengthCm: Number(json.lengthCm || dimensions?.lengthCm || 10),
+      widthCm: Number(json.widthCm || dimensions?.widthCm || 10),
+      heightCm: Number(json.heightCm || dimensions?.heightCm || 8),
+      volumetricWeightGrams: Number(json.volumetricWeightGrams || 0),
+      billableWeightGrams: Number(json.billableWeightGrams || 0),
       warehouse: json.warehouse as AdminGoshipWarehouse | undefined,
       resolvedFrom: json.resolvedFrom,
       resolvedTo: json.resolvedTo,
@@ -841,6 +857,10 @@ export async function createAdminGoshipSpxShipment(params: {
   orderId: string;
   rateId: string;
   weightGrams: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  shippingNote?: string;
 }): Promise<{
   ok: boolean;
   trackingCode?: string;
@@ -858,6 +878,10 @@ export async function createAdminGoshipSpxShipment(params: {
         orderId: params.orderId,
         rateId: params.rateId,
         weightGrams: params.weightGrams,
+        lengthCm: params.lengthCm ?? 10,
+        widthCm: params.widthCm ?? 10,
+        heightCm: params.heightCm ?? 8,
+        shippingNote: params.shippingNote,
       }),
     });
     const json = await res.json();

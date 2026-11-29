@@ -38,6 +38,10 @@ export interface Address {
   goshipHistory?: GoshipHistoryEvent[];
   cancelledTrackingCodes?: string[];
   pickupWarehouseLabel?: string;
+  parcelWeightGrams?: number;
+  parcelLengthCm?: number;
+  parcelWidthCm?: number;
+  parcelHeightCm?: number;
   note?: string;
   promoCode?: string;
   discountAmount?: number;

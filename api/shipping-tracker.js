@@ -1699,9 +1699,18 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
 
   // 3C. Step 1 of Manual Goship Dispatch: Quote SPX Rates ONLY when Admin clicks preview!
   if (action === 'goship_quote_spx') {
-    const cleanQuote = stripUnknownFieldsServer(rawBody, ['orderId', 'weightGrams']);
+    const cleanQuote = stripUnknownFieldsServer(rawBody, [
+      'orderId',
+      'weightGrams',
+      'lengthCm',
+      'widthCm',
+      'heightCm',
+    ]);
     const orderId = sanitizeTextServer(cleanQuote.orderId || '', 80);
-    const weightGrams = Math.max(50, Math.min(20000, Number(cleanQuote.weightGrams) || 250));
+    const weightGrams = Math.max(50, Math.min(20000, Math.round(Number(cleanQuote.weightGrams) || 200)));
+    const lengthCm = Math.max(1, Math.min(150, Math.round(Number(cleanQuote.lengthCm) || 10)));
+    const widthCm = Math.max(1, Math.min(150, Math.round(Number(cleanQuote.widthCm) || 10)));
+    const heightCm = Math.max(1, Math.min(150, Math.round(Number(cleanQuote.heightCm) || 8)));
 
     const r = await fetch(
       `${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(orderId)}&select=*&limit=1`,
@@ -1773,9 +1782,9 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
           cod: codAmount,
           amount: parcelValue,
           weight: weightGrams,
-          length: 15,
-          width: 15,
-          height: 10,
+          length: lengthCm,
+          width: widthCm,
+          height: heightCm,
         },
       },
     });
@@ -1807,10 +1816,17 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
         return a.totalFee - b.totalFee;
       });
 
+    const volumetricWeightGrams = Math.ceil((lengthCm * widthCm * heightCm) / 6);
+
     return res.status(200).json({
       success: true,
       codAmount,
       weightGrams,
+      lengthCm,
+      widthCm,
+      heightCm,
+      volumetricWeightGrams,
+      billableWeightGrams: Math.max(weightGrams, volumetricWeightGrams),
       warehouse,
       resolvedFrom: {
         city: fromLoc.resolvedCityName || warehouse.fromCity,
@@ -1833,10 +1849,18 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
       'orderId',
       'rateId',
       'weightGrams',
+      'lengthCm',
+      'widthCm',
+      'heightCm',
+      'shippingNote',
     ]);
     const orderId = sanitizeTextServer(cleanCreate.orderId || '', 80);
     const chosenRateId = sanitizeTextServer(cleanCreate.rateId || '', 120);
-    const weightGrams = Math.max(50, Math.min(20000, Number(cleanCreate.weightGrams) || 250));
+    const weightGrams = Math.max(50, Math.min(20000, Math.round(Number(cleanCreate.weightGrams) || 200)));
+    const lengthCm = Math.max(1, Math.min(150, Math.round(Number(cleanCreate.lengthCm) || 10)));
+    const widthCm = Math.max(1, Math.min(150, Math.round(Number(cleanCreate.widthCm) || 10)));
+    const heightCm = Math.max(1, Math.min(150, Math.round(Number(cleanCreate.heightCm) || 8)));
+    const customShippingNote = sanitizeTextServer(cleanCreate.shippingNote || '', 220);
 
     if (!orderId || !chosenRateId) {
       return res.status(400).json({
@@ -1912,13 +1936,32 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
         .includes('nhận hàng');
     const codAmount = isCod ? Math.round(Number(order.total) || 0) : 0;
     const parcelValue = Math.round(Number(order.total) || 100000);
-    const itemsSummary = (order.items || [])
+    const itemsList = Array.isArray(order.items) ? order.items : [];
+    const itemsSummary = itemsList
       .map((i) => `${(i.product && i.product.name) || 'Len'} x${i.quantity || 1}`)
       .join(', ')
       .slice(0, 180);
+    const itemsQuantity = itemsList.reduce(
+      (sum, item) => sum + Math.max(1, Math.round(Number(item && item.quantity) || 1)),
+      0
+    );
+    const totalQuantity = Math.max(
+      1,
+      itemsQuantity + (toAddr.bonusGiftProductName ? 1 : 0)
+    );
     const giftSuffix = toAddr.bonusGiftProductName
       ? ` + Quà: ${toAddr.bonusGiftProductName}`
       : '';
+    const defaultNote =
+      'Đồ len thủ công hộp quà, xin nhẹ tay không đè bẹp hộp. Cho đồng kiểm xem hàng.';
+    const customerNoteSuffix =
+      toAddr.note && !customShippingNote
+        ? ` | Ghi chú khách: ${sanitizeTextServer(toAddr.note, 100)}`
+        : '';
+    const finalShippingNote = sanitizeTextServer(
+      customShippingNote || `${defaultNote}${customerNoteSuffix}`,
+      220
+    );
 
     const createRes = await callGoshipApi('/api/v2/shipments', 'POST', {
       shipment: {
@@ -1927,6 +1970,8 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
         order_id: order.id,
         node_code: 'CHOXEMHANGKHONGTHU',
         note_code: 'CHOXEMHANGKHONGTHU',
+        note: finalShippingNote,
+        metadata: finalShippingNote,
         address_from: {
           name: warehouse.senderName,
           phone: warehouse.senderPhone,
@@ -1945,13 +1990,14 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
         },
         parcel: {
           name: `${itemsSummary}${giftSuffix}`.slice(0, 200) || 'Đồ len thủ công Tiệm Cuộn Len',
+          quantity: totalQuantity,
           cod: codAmount,
           amount: parcelValue,
           weight: weightGrams,
-          length: 15,
-          width: 15,
-          height: 10,
-          metadata: 'Đồ len thủ công hộp quà, xin nhẹ tay không đè bẹp hộp. Cho đồng kiểm xem hàng.',
+          length: lengthCm,
+          width: widthCm,
+          height: heightCm,
+          metadata: finalShippingNote,
         },
       },
     });
@@ -1996,6 +2042,10 @@ module.exports = withGlobalErrorHandler('/api/shipping-tracker', async function 
       shippedAt: nowIso,
       craftingStage: 'handed_to_spx',
       pickupWarehouseLabel: pickupWarehouseLabel || undefined,
+      parcelWeightGrams: weightGrams,
+      parcelLengthCm: lengthCm,
+      parcelWidthCm: widthCm,
+      parcelHeightCm: heightCm,
       goshipHistory: [
         {
           status: 901,

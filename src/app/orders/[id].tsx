@@ -69,12 +69,11 @@ import {
     Settings,
     Share2,
     ShieldCheck,
-    Star,
     Trash2,
     Truck,
     User as UserIcon,
     Video,
-    X,
+    X
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -282,7 +281,10 @@ export default function OrderDetailScreen() {
   >(null);
   const [locSearchQuery, setLocSearchQuery] = useState('');
 
-  const [parcelWeightInput, setParcelWeightInput] = useState('250');
+  const [parcelWeightInput, setParcelWeightInput] = useState('200');
+  const [parcelLengthInput, setParcelLengthInput] = useState('10');
+  const [parcelWidthInput, setParcelWidthInput] = useState('10');
+  const [parcelHeightInput, setParcelHeightInput] = useState('8');
   const [quotingGoship, setQuotingGoship] = useState(false);
   const [goshipRates, setGoshipRates] = useState<GoshipRateOption[] | null>(null);
   const [quoteResolvedFrom, setQuoteResolvedFrom] = useState<{
@@ -788,12 +790,45 @@ export default function OrderDetailScreen() {
     }
   };
 
+  const getParsedParcelSpecs = () => {
+    const weightGrams = Math.max(
+      50,
+      Math.min(20000, parseInt(parcelWeightInput, 10) || 200)
+    );
+    const lengthCm = Math.max(
+      1,
+      Math.min(150, parseInt(parcelLengthInput, 10) || 10)
+    );
+    const widthCm = Math.max(
+      1,
+      Math.min(150, parseInt(parcelWidthInput, 10) || 10)
+    );
+    const heightCm = Math.max(
+      1,
+      Math.min(150, parseInt(parcelHeightInput, 10) || 8)
+    );
+    const volumetricWeightGrams = Math.ceil((lengthCm * widthCm * heightCm) / 6);
+    const billableWeightGrams = Math.max(weightGrams, volumetricWeightGrams);
+    return {
+      weightGrams,
+      lengthCm,
+      widthCm,
+      heightCm,
+      volumetricWeightGrams,
+      billableWeightGrams,
+    };
+  };
+
   const handleQuoteGoshipSpx = async () => {
     setGoshipActionError(null);
     setGoshipCreatedBanner(null);
     setQuotingGoship(true);
-    const weightNum = Math.max(50, parseInt(parcelWeightInput, 10) || 250);
-    const res = await quoteAdminGoshipRates(order.id, weightNum);
+    const { weightGrams, lengthCm, widthCm, heightCm } = getParsedParcelSpecs();
+    const res = await quoteAdminGoshipRates(order.id, weightGrams, {
+      lengthCm,
+      widthCm,
+      heightCm,
+    });
     setQuotingGoship(false);
     if (!res.ok || !res.rates || res.rates.length === 0) {
       setGoshipActionError(
@@ -813,11 +848,14 @@ export default function OrderDetailScreen() {
     if (!selectedRateId) return;
     setGoshipActionError(null);
     setCreatingGoship(true);
-    const weightNum = Math.max(50, parseInt(parcelWeightInput, 10) || 250);
+    const { weightGrams, lengthCm, widthCm, heightCm } = getParsedParcelSpecs();
     const res = await createAdminGoshipSpxShipment({
       orderId: order.id,
       rateId: selectedRateId,
-      weightGrams: weightNum,
+      weightGrams,
+      lengthCm,
+      widthCm,
+      heightCm,
     });
     setCreatingGoship(false);
     if (!res.ok) {
@@ -2985,201 +3023,319 @@ export default function OrderDetailScreen() {
                       ) : null}
                     </View>
                   ) : (
-                    <>
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          flexWrap: 'wrap',
-                          gap: 8,
-                        }}>
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 6,
-                            backgroundColor: '#FFFFFF',
-                            borderWidth: 1,
-                            borderColor: '#DFD3C3',
-                            borderRadius: 9,
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                          }}>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: '600',
-                              color: '#6E5A4B',
-                            }}>
-                            Khối lượng
-                          </Text>
-                          <TextInput
-                            style={{
-                              width: 56,
-                              fontSize: 16,
-                              fontWeight: '800',
-                              color: '#3D2B1F',
-                              textAlign: 'center',
-                            }}
-                            keyboardType="numeric"
-                            value={parcelWeightInput}
-                            onChangeText={setParcelWeightInput}
-                          />
-                          <Text style={{ fontSize: 12, color: '#6E5A4B' }}>g</Text>
-                        </View>
+                    (() => {
+                      const parcelSpecs = getParsedParcelSpecs();
+                      const totalParcelItems = Math.max(
+                        1,
+                        (order.items || []).reduce(
+                          (sum, it) => sum + Math.max(1, Number(it.quantity) || 1),
+                          0
+                        ) + (order.shippingAddress?.bonusGiftProductName ? 1 : 0)
+                      );
+                      const isVolumetricHigher =
+                        parcelSpecs.volumetricWeightGrams > parcelSpecs.weightGrams;
 
-                        <TouchableOpacity
-                          onPress={() => void handleQuoteGoshipSpx()}
-                          disabled={quotingGoship}
-                          activeOpacity={0.85}
-                          style={{
-                            flex: 1,
-                            minWidth: 190,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 6,
-                            backgroundColor: '#3D2B1F',
-                            paddingHorizontal: 14,
-                            paddingVertical: 10,
-                            borderRadius: 10,
-                          }}>
-                          {quotingGoship ? (
-                            <ActivityIndicator size="small" color="#FFFDF9" />
-                          ) : (
-                            <Truck size={15} color="#FFFDF9" />
-                          )}
-                          <Text
+                      return (
+                        <>
+                          <View
                             style={{
-                              fontSize: 12.5,
-                              fontWeight: '800',
-                              color: '#FFFDF9',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: 8,
                             }}>
-                            {hasGoshipToken
-                              ? 'Xem cước & Lên đơn SPX'
-                              : 'Tạo đơn SPX (Chưa cấu hình Token)'}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                backgroundColor: '#FFFFFF',
+                                borderWidth: 1,
+                                borderColor: '#DFD3C3',
+                                borderRadius: 9,
+                                paddingHorizontal: 9,
+                                paddingVertical: 5,
+                              }}>
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: '600',
+                                  color: '#6E5A4B',
+                                }}>
+                                Khối lượng
+                              </Text>
+                              <TextInput
+                                style={{
+                                  width: 52,
+                                  fontSize: 16,
+                                  fontWeight: '800',
+                                  color: '#3D2B1F',
+                                  textAlign: 'center',
+                                }}
+                                keyboardType="numeric"
+                                value={parcelWeightInput}
+                                onChangeText={(v) => {
+                                  setParcelWeightInput(v.replace(/[^0-9]/g, ''));
+                                  setGoshipRates(null);
+                                }}
+                              />
+                              <Text style={{ fontSize: 12, color: '#6E5A4B' }}>g</Text>
+                            </View>
 
-                      {goshipRates && goshipRates.length > 0 && (
-                        <View
-                          style={{
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: 10,
-                            padding: 10,
-                            borderWidth: 1,
-                            borderColor: '#DFD3C3',
-                            gap: 8,
-                          }}>
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: 4,
+                                backgroundColor: '#FFFFFF',
+                                borderWidth: 1,
+                                borderColor: '#DFD3C3',
+                                borderRadius: 9,
+                                paddingHorizontal: 9,
+                                paddingVertical: 5,
+                              }}>
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: '600',
+                                  color: '#6E5A4B',
+                                  marginRight: 2,
+                                }}>
+                                D×R×C
+                              </Text>
+                              <TextInput
+                                style={{
+                                  width: 34,
+                                  fontSize: 16,
+                                  fontWeight: '800',
+                                  color: '#3D2B1F',
+                                  textAlign: 'center',
+                                }}
+                                keyboardType="numeric"
+                                placeholder="10"
+                                value={parcelLengthInput}
+                                onChangeText={(v) => {
+                                  setParcelLengthInput(v.replace(/[^0-9]/g, ''));
+                                  setGoshipRates(null);
+                                }}
+                              />
+                              <Text style={{ fontSize: 12, color: '#9A8879' }}>×</Text>
+                              <TextInput
+                                style={{
+                                  width: 34,
+                                  fontSize: 16,
+                                  fontWeight: '800',
+                                  color: '#3D2B1F',
+                                  textAlign: 'center',
+                                }}
+                                keyboardType="numeric"
+                                placeholder="10"
+                                value={parcelWidthInput}
+                                onChangeText={(v) => {
+                                  setParcelWidthInput(v.replace(/[^0-9]/g, ''));
+                                  setGoshipRates(null);
+                                }}
+                              />
+                              <Text style={{ fontSize: 12, color: '#9A8879' }}>×</Text>
+                              <TextInput
+                                style={{
+                                  width: 34,
+                                  fontSize: 16,
+                                  fontWeight: '800',
+                                  color: '#3D2B1F',
+                                  textAlign: 'center',
+                                }}
+                                keyboardType="numeric"
+                                placeholder="8"
+                                value={parcelHeightInput}
+                                onChangeText={(v) => {
+                                  setParcelHeightInput(v.replace(/[^0-9]/g, ''));
+                                  setGoshipRates(null);
+                                }}
+                              />
+                              <Text style={{ fontSize: 12, color: '#6E5A4B' }}>cm</Text>
+                            </View>
+
+                            <TouchableOpacity
+                              onPress={() => void handleQuoteGoshipSpx()}
+                              disabled={quotingGoship}
+                              activeOpacity={0.85}
+                              style={{
+                                flex: 1,
+                                minWidth: 190,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 6,
+                                backgroundColor: '#3D2B1F',
+                                paddingHorizontal: 14,
+                                paddingVertical: 10,
+                                borderRadius: 10,
+                              }}>
+                              {quotingGoship ? (
+                                <ActivityIndicator size="small" color="#FFFDF9" />
+                              ) : (
+                                <Truck size={15} color="#FFFDF9" />
+                              )}
+                              <Text
+                                style={{
+                                  fontSize: 12.5,
+                                  fontWeight: '800',
+                                  color: '#FFFDF9',
+                                }}>
+                                {hasGoshipToken
+                                  ? 'Xem cước & Lên đơn SPX'
+                                  : 'Tạo đơn SPX (Chưa cấu hình Token)'}
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+
                           <Text
                             style={{
                               fontSize: 11.5,
-                              color: '#6E5A4B',
                               lineHeight: 16,
+                              color: isVolumetricHigher ? '#B45309' : '#6E5A4B',
+                              fontWeight: isVolumetricHigher ? '700' : '500',
                             }}>
-                            <Text style={{ fontWeight: '800', color: '#3D2B1F' }}>
-                              Lấy tại:{' '}
-                            </Text>
-                            {[
-                              quoteResolvedFrom?.street || warehouseDraft.fromStreet,
-                              quoteResolvedFrom?.ward || warehouseDraft.fromWard,
-                              quoteResolvedFrom?.district || warehouseDraft.fromDistrict,
-                              quoteResolvedFrom?.city || warehouseDraft.fromCity,
-                            ]
-                              .filter(Boolean)
-                              .join(', ')}
+                            {isVolumetricHigher
+                              ? `⚠️ SL: ${totalParcelItems} món • Cân quy đổi (${parcelSpecs.lengthCm}×${parcelSpecs.widthCm}×${parcelSpecs.heightCm} cm) = ${parcelSpecs.volumetricWeightGrams}g > cân thực ${parcelSpecs.weightGrams}g → Goship sẽ tính ${parcelSpecs.billableWeightGrams}g`
+                              : `📦 SL: ${totalParcelItems} món • Cân thực: ${parcelSpecs.weightGrams}g • Quy đổi (${parcelSpecs.lengthCm}×${parcelSpecs.widthCm}×${parcelSpecs.heightCm} cm): ${parcelSpecs.volumetricWeightGrams}g → Tính cước: ${parcelSpecs.billableWeightGrams}g`}
                           </Text>
 
-                          {goshipRates.slice(0, 5).map((rt) => {
-                            const active = selectedRateId === rt.id;
-                            return (
-                              <TouchableOpacity
-                                key={rt.id}
-                                onPress={() => setSelectedRateId(rt.id)}
+                          {goshipRates && goshipRates.length > 0 && (
+                            <View
+                              style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: 10,
+                                padding: 10,
+                                borderWidth: 1,
+                                borderColor: '#DFD3C3',
+                                gap: 8,
+                              }}>
+                              <Text
                                 style={{
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 8,
-                                  padding: 9,
-                                  borderRadius: 9,
-                                  borderWidth: active ? 1.5 : 1,
-                                  borderColor: active ? '#3D2B1F' : '#ECE3D6',
-                                  backgroundColor: active ? '#FAF5EE' : '#FFFFFF',
+                                  fontSize: 11.5,
+                                  color: '#6E5A4B',
+                                  lineHeight: 16,
                                 }}>
-                                <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text
+                                <Text style={{ fontWeight: '800', color: '#3D2B1F' }}>
+                                  Lấy tại:{' '}
+                                </Text>
+                                {[
+                                  quoteResolvedFrom?.street || warehouseDraft.fromStreet,
+                                  quoteResolvedFrom?.ward || warehouseDraft.fromWard,
+                                  quoteResolvedFrom?.district || warehouseDraft.fromDistrict,
+                                  quoteResolvedFrom?.city || warehouseDraft.fromCity,
+                                ]
+                                  .filter(Boolean)
+                                  .join(', ')}
+                              </Text>
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  color: '#6E5A4B',
+                                  lineHeight: 16,
+                                }}>
+                                <Text style={{ fontWeight: '800', color: '#3D2B1F' }}>
+                                  Kiện hàng:{' '}
+                                </Text>
+                                {parcelSpecs.weightGrams}g ({parcelSpecs.lengthCm}×
+                                {parcelSpecs.widthCm}×{parcelSpecs.heightCm} cm) • Tính cước:{' '}
+                                {parcelSpecs.billableWeightGrams}g • SL: {totalParcelItems} món
+                              </Text>
+
+                              {goshipRates.slice(0, 5).map((rt) => {
+                                const active = selectedRateId === rt.id;
+                                return (
+                                  <TouchableOpacity
+                                    key={rt.id}
+                                    onPress={() => setSelectedRateId(rt.id)}
                                     style={{
-                                      fontSize: 12.5,
-                                      fontWeight: '800',
-                                      color: '#3D2B1F',
+                                      flexDirection: 'row',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      padding: 9,
+                                      borderRadius: 9,
+                                      borderWidth: active ? 1.5 : 1,
+                                      borderColor: active ? '#3D2B1F' : '#ECE3D6',
+                                      backgroundColor: active ? '#FAF5EE' : '#FFFFFF',
                                     }}>
-                                    {rt.carrierName} — {rt.service}
-                                  </Text>
-                                  <Text
-                                    style={{
-                                      fontSize: 11,
-                                      color: '#7A6555',
-                                    }}>
-                                    {rt.expected} • COD: {formatVND(codAmount)}
-                                  </Text>
-                                </View>
+                                    <View style={{ flex: 1, minWidth: 0 }}>
+                                      <Text
+                                        style={{
+                                          fontSize: 12.5,
+                                          fontWeight: '800',
+                                          color: '#3D2B1F',
+                                        }}>
+                                        {rt.carrierName} — {rt.service}
+                                      </Text>
+                                      <Text
+                                        style={{
+                                          fontSize: 11,
+                                          color: '#7A6555',
+                                        }}>
+                                        {rt.expected} • COD: {formatVND(codAmount)}
+                                      </Text>
+                                    </View>
+                                    <Text
+                                      style={{
+                                        fontSize: 13,
+                                        fontWeight: '900',
+                                        color: '#3D2B1F',
+                                      }}>
+                                      {formatVND(rt.totalFee)}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+
+                              <TouchableOpacity
+                                onPress={() => void handleConfirmCreateGoshipSpx()}
+                                disabled={creatingGoship || !selectedRateId}
+                                activeOpacity={0.85}
+                                style={{
+                                  backgroundColor: '#15803D',
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 14,
+                                  borderRadius: 9,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexDirection: 'row',
+                                  gap: 6,
+                                }}>
+                                {creatingGoship ? (
+                                  <ActivityIndicator size="small" color="#FFFFFF" />
+                                ) : (
+                                  <CheckCircle2 size={15} color="#FFFFFF" />
+                                )}
                                 <Text
                                   style={{
-                                    fontSize: 13,
-                                    fontWeight: '900',
-                                    color: '#3D2B1F',
+                                    fontSize: 12.5,
+                                    fontWeight: '800',
+                                    color: '#FFFFFF',
                                   }}>
-                                  {formatVND(rt.totalFee)}
+                                  Xác nhận lên đơn & Gắn mã cho khách
                                 </Text>
                               </TouchableOpacity>
-                            );
-                          })}
+                            </View>
+                          )}
 
-                          <TouchableOpacity
-                            onPress={() => void handleConfirmCreateGoshipSpx()}
-                            disabled={creatingGoship || !selectedRateId}
-                            activeOpacity={0.85}
-                            style={{
-                              backgroundColor: '#15803D',
-                              paddingVertical: 10,
-                              paddingHorizontal: 14,
-                              borderRadius: 9,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexDirection: 'row',
-                              gap: 6,
-                            }}>
-                            {creatingGoship ? (
-                              <ActivityIndicator size="small" color="#FFFFFF" />
-                            ) : (
-                              <CheckCircle2 size={15} color="#FFFFFF" />
-                            )}
+                          {goshipActionError ? (
                             <Text
                               style={{
-                                fontSize: 12.5,
-                                fontWeight: '800',
-                                color: '#FFFFFF',
+                                fontSize: 11.5,
+                                fontWeight: '600',
+                                color: '#B91C1C',
+                                lineHeight: 16,
                               }}>
-                              Xác nhận lên đơn & Gắn mã cho khách
+                              {goshipActionError}
                             </Text>
-                          </TouchableOpacity>
-                        </View>
-                      )}
-
-                      {goshipActionError ? (
-                        <Text
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: '600',
-                            color: '#B91C1C',
-                            lineHeight: 16,
-                          }}>
-                          {goshipActionError}
-                        </Text>
-                      ) : null}
-                    </>
+                          ) : null}
+                        </>
+                      );
+                    })()
                   )}
 
                   {goshipCreatedBanner ? (
