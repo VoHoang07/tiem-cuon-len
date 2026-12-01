@@ -315,22 +315,18 @@ export function PromoMilestoneAndPickerCard({
 
   return (
     <View style={styles.card}>
-      {/* Milestone Upsell Bar (Direction 2: 159k -10k First Order | 299k Freeship | 399k -20k) */}
+      {/* Milestone Upsell Bar: Freeship 0₫ Mọi Đơn | 159k -10k First Order | 399k -20k */}
       <View style={styles.milestoneBox}>
         <View style={styles.milestoneHeader}>
           <Sparkles size={14} color="#B45309" />
           <Text style={styles.milestoneTitle}>
-            {subtotal < 299000
-              ? `🚚 Mua thêm ${formatVND(
-                  299000 - subtotal
-                )} để được Miễn phí vận chuyển toàn quốc (Đơn ≥299k)!`
-              : nextUnlock && retailSub > 0
-                ? `💡 Đã Freeship 0₫! Mua thêm ${formatVND(
-                    nextUnlock.shortfall
-                  )} sản phẩm lẻ để mở khóa mã ${nextUnlock.voucher.code} (-${formatVND(
-                    nextUnlock.voucher.discountAmount
-                  )})!`
-                : '🎉 Đơn hàng đã được Miễn phí vận chuyển toàn quốc (0₫)!'}
+            {nextUnlock && retailSub > 0
+              ? `🚚 Đã Freeship 0₫ mọi đơn! Mua thêm ${formatVND(
+                  nextUnlock.shortfall
+                )} sản phẩm lẻ để mở khóa mã ${nextUnlock.voucher.code} (-${formatVND(
+                  nextUnlock.voucher.discountAmount
+                )})!`
+              : '🎉 Đơn hàng được Miễn phí vận chuyển toàn quốc (0₫)!'}
           </Text>
         </View>
 
@@ -343,12 +339,12 @@ export function PromoMilestoneAndPickerCard({
         <View style={styles.milestonesRow}>
           {[
             {
-              label: 'Lẻ ≥159k: -10k (Khách mới)',
-              reached: !promoCtx.hasPriorOrders && retailSub >= 159000,
+              label: 'Mọi đơn: Freeship 0₫',
+              reached: subtotal > 0,
             },
             {
-              label: 'Tổng ≥299k: Freeship 0₫',
-              reached: subtotal >= 299000,
+              label: 'Lẻ ≥159k: -10k (Khách mới)',
+              reached: !promoCtx.hasPriorOrders && retailSub >= 159000,
             },
             {
               label: 'Lẻ ≥399k: -20k',
@@ -535,7 +531,7 @@ export function PromoMilestoneAndPickerCard({
                 -{formatVND(evalResult.discountAmount)}
               </Text>
               {isVd25GiftActive
-                ? ' + Mở khóa chọn 01 sản phẩm 35.000₫ của Tiệm miễn phí (0₫) bên dưới!'
+                ? ' + Mở khóa chọn 01 sản phẩm ≤49.000₫ của Tiệm miễn phí (0₫) bên dưới!'
                 : ' trên sản phẩm lẻ!'}
             </Text>
           </View>
@@ -567,7 +563,7 @@ export function PromoMilestoneAndPickerCard({
                   color: '#9D174D',
                   flex: 1,
                 }}>
-                🎀 Chọn 01 sản phẩm giá 35.000₫ của Tiệm làm quà tặng kèm (Giá 0₫):
+                🎀 Chọn 01 sản phẩm giá ≤49.000₫ của Tiệm làm quà tặng kèm (Giá 0₫):
               </Text>
               <View
                 style={{

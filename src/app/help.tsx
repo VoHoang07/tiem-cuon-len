@@ -86,7 +86,7 @@ const CUSTOMER_FAQ: FaqItem[] = [
   {
     category: 'shipping',
     q: 'Phí vận chuyển và điều kiện Miễn phí vận chuyển (Freeship)?',
-    a: 'Phí giao tiêu chuẩn nội thành TP.HCM là 15.000₫, ngoại tỉnh 25.000₫, và Tự động Miễn phí vận chuyển (0₫) cho mọi đơn hàng từ 299.000₫ trở lên. Ngoài ra Tiệm hỗ trợ Giao hỏa tốc trong ngày tại TP.HCM.',
+    a: 'Tiệm Cuộn Len áp dụng Miễn phí vận chuyển (Freeship 0₫) toàn quốc cho TẤT CẢ mọi đơn hàng giao tiêu chuẩn (không yêu cầu giá trị tối thiểu). Ngoài ra Tiệm vẫn hỗ trợ Giao hỏa tốc trong ngày tại TP.HCM.',
   },
   {
     category: 'payment',
@@ -258,7 +258,7 @@ export default function HelpScreen() {
         steps: [
           'Chạm vào từng phân loại màu để xem ảnh thực tế & giá tương ứng, hoặc chọn "Combo 2 mẫu" để được giảm giá cặp tự động.',
           'Chọn hình thức đóng gói: "Tự dùng / Tiêu chuẩn (0₫)" hoặc "🎁 Set Quà Tặng Đặc Biệt (+25.000₫)" kèm hộp quà & thiệp viết tay.',
-          'Áp dụng mã TIEMLEN10K (-10k đơn lẻ đầu từ 159k), Freeship 0₫ (đơn từ 299k) hoặc VIP20K (-20k đơn từ 399k).',
+          'Freeship 0₫ cho mọi đơn hàng toàn quốc, kèm mã TIEMLEN10K (-10k đơn lẻ đầu từ 159k) hoặc VIP20K (-20k đơn lẻ từ 399k).',
         ],
         actionLabel: 'Khám phá Sản phẩm',
         onAction: () => router.push('/'),

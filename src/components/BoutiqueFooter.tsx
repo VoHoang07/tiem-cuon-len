@@ -806,9 +806,9 @@ export const BoutiqueFooter = React.memo(function BoutiqueFooter({
           type="website"
           title="Tiệm Cuộn Len Handmade (tiemcuonlen.shop)"
           subtitle="🧶 Chuyên sản phẩm Len thủ công & Kẽm nhung đặt làm theo mẫu"
-          priceText="Freeship đơn trên 299.000₫"
+          priceText="Freeship 0₫ mọi đơn toàn quốc"
           url={PUBLIC_SHOP_URL}
-          shareText={`🧶 Tiệm Cuộn Len Handmade — Chuyên đan móc len thủ công & hoa kẽm nhung theo yêu cầu (móc khoá, thú bông, bó hoa, túi xách, phụ kiện).\n🎁 Có tuỳ chọn Set Quà Tặng Đặc Biệt xinh xắn, freeship cho tổng hoá đơn trên 299k!`}
+          shareText={`🧶 Tiệm Cuộn Len Handmade — Chuyên đan móc len thủ công & hoa kẽm nhung theo yêu cầu (móc khoá, thú bông, bó hoa, túi xách, phụ kiện).\n🎁 Có tuỳ chọn Set Quà Tặng Đặc Biệt xinh xắn, miễn phí vận chuyển (Freeship 0₫) cho mọi đơn hàng toàn quốc!`}
         />
       ) : null}
     </View>

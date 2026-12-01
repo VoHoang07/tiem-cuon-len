@@ -531,8 +531,8 @@ export default function CheckoutScreen() {
   const standardShippingFee = useMemo(() => {
     if (
       shippingConfig.freeshipEnabled &&
-      shippingConfig.freeshipThreshold > 0 &&
-      subtotal >= shippingConfig.freeshipThreshold
+      (shippingConfig.freeshipThreshold <= 0 ||
+        subtotal >= shippingConfig.freeshipThreshold)
     ) {
       return 0;
     }
@@ -1238,9 +1238,11 @@ export default function CheckoutScreen() {
               <View style={styles.sectionHeader}>
                 <Text style={styles.sectionTitle}>Cách nhận hàng</Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  {shippingConfig.freeshipEnabled && shippingConfig.freeshipThreshold > 0 && (
+                  {shippingConfig.freeshipEnabled && (
                     <Text style={styles.freeshipBadge}>
-                      Freeship từ {Math.round(shippingConfig.freeshipThreshold / 1000)}k
+                      {shippingConfig.freeshipThreshold <= 0
+                        ? 'Freeship 0₫ mọi đơn'
+                        : `Freeship từ ${Math.round(shippingConfig.freeshipThreshold / 1000)}k`}
                     </Text>
                   )}
                   {isAdmin && (
@@ -1730,11 +1732,15 @@ export default function CheckoutScreen() {
               {shippingOption === 'standard' &&
                 shippingConfig.freeshipEnabled &&
                 shippingConfig.freeshipThreshold > 0 &&
-                subtotal < shippingConfig.freeshipThreshold && (
+                subtotal < shippingConfig.freeshipThreshold ? (
                   <Text style={styles.freeshipHint}>
                     💡 Mua thêm {formatVND(shippingConfig.freeshipThreshold - subtotal)} để được Miễn phí giao hàng!
                   </Text>
-                )}
+                ) : shippingOption === 'standard' && shippingFee === 0 ? (
+                  <Text style={styles.freeshipHint}>
+                    🚚 Đã áp dụng Miễn phí vận chuyển toàn quốc (0₫)!
+                  </Text>
+                ) : null}
               <View style={styles.divider} />
               <View style={styles.totalRow}>
                 <Text style={styles.totalLabel}>{CHECKOUT_TOTAL}</Text>

@@ -37,8 +37,8 @@ import {
 } from 'react';
 
 const PAGE_SIZE = 250;
-const PRODUCTS_CACHE_KEY = 'tcl_products_cache_v12';
-const LEGACY_CACHE_KEYS = ['tcl_products_cache_v11', 'tcl_products_cache_v10'];
+const PRODUCTS_CACHE_KEY = 'tcl_products_cache_v13';
+const LEGACY_CACHE_KEYS = ['tcl_products_cache_v12', 'tcl_products_cache_v11', 'tcl_products_cache_v10'];
 const CUSTOM_ADMIN_PRODUCTS_KEY = 'tcl_custom_admin_products_v1';
 const DELETED_IDS_KEY = 'tcl_deleted_product_ids_v1';
 const DELETED_PRODUCTS_ROW_ID = 'tcl_deleted_products_v1';
@@ -780,7 +780,7 @@ function saveCachedProducts(items: Product[]) {
   // 10+ simultaneous 25MB structured-clone allocations on Mobile Safari / WebView
   saveCacheDebounceTimer = setTimeout(() => {
     saveCacheDebounceTimer = null;
-    saveToIdb('cached_all_products', items);
+    saveToIdb('cached_all_products_v13', items);
     if (!window.localStorage) return;
     try {
       // Only store lightweight metadata in localStorage (<20KB) so localStorage NEVER hits 5MB QuotaExceededError
@@ -1911,7 +1911,7 @@ export function ProductProvider({ children }: { children: ReactNode }) {
   // Hydrate cached, custom admin products, and deleted IDs from IndexedDB on mount
   useEffect(() => {
     const p = Promise.all([
-      loadFromIdb('cached_all_products'),
+      loadFromIdb('cached_all_products_v13'),
       loadCustomProductsFromIdb(),
       loadFromIdb('deleted_product_ids') as unknown as Promise<string[]>,
     ])

@@ -86,8 +86,8 @@ export default function CartScreen() {
 
   const isFreeShip =
     shippingConfig.freeshipEnabled &&
-    shippingConfig.freeshipThreshold > 0 &&
-    cartTotal >= shippingConfig.freeshipThreshold;
+    (shippingConfig.freeshipThreshold <= 0 ||
+      cartTotal >= shippingConfig.freeshipThreshold);
   const shippingFee =
     cart.length === 0
       ? 0
@@ -474,12 +474,16 @@ export default function CartScreen() {
       </View>
       {shippingConfig.freeshipEnabled &&
         shippingConfig.freeshipThreshold > 0 &&
-        !isFreeShip && (
+        !isFreeShip ? (
         <Text style={styles.freeShipHint}>
           🚚 Mua thêm {formatVND(shippingConfig.freeshipThreshold - cartTotal)}{' '}
           để được Freeship (Đơn từ {formatVND(shippingConfig.freeshipThreshold)})
         </Text>
-      )}
+      ) : isFreeShip ? (
+        <Text style={styles.freeShipHint}>
+          🚚 Miễn phí vận chuyển toàn quốc (0₫) cho mọi đơn hàng!
+        </Text>
+      ) : null}
       <View style={[styles.summaryRow, styles.totalRow]}>
         <Text style={styles.totalLabel}>{CHECKOUT_TOTAL}</Text>
         <Text style={styles.totalValue}>{formatVND(finalTotal)}</Text>
