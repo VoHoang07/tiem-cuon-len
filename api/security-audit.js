@@ -27,6 +27,82 @@ const {
   const RATE_WINDOW_MS = 60 * 1000;
   const MAX_REQUESTS_PER_WINDOW = 60;
 
+  const SERVER_BOT_UA_REGEX =
+    /(?:(?:bot|crawler|spider|lighthouse|headless|puppeteer|playwright|scrapy|selenium|phantomjs|ahrefs|semrush|bingpreview|facebookexternalhit|meta-externalagent|pagespeed|gtmetrix|pingdom|uptimerobot|dataprovider|censys|shodan|zgrab|masscan|postmanruntime)|(?:\b(?:curl|python|wget|slurp|yandex|baidu|nmap|nikto|sqlmap|go-http-client|python-requests|python-urllib|libwww-perl|axios|node-fetch)\b))/i;
+
+  const SERVER_DATACENTER_ASNS = {
+    '16509': 'Amazon AWS (AS16509)',
+    '14618': 'Amazon AWS (AS14618)',
+    '15169': 'Google Cloud / Googlebot (AS15169)',
+    '396982': 'Google Cloud (AS396982)',
+    '19527': 'Google Cloud (AS19527)',
+    '36040': 'Google Cloud (AS36040)',
+    '8075': 'Microsoft Azure (AS8075)',
+    '8068': 'Microsoft Azure (AS8068)',
+    '14061': 'DigitalOcean (AS14061)',
+    '45102': 'Alibaba Cloud (AS45102)',
+    '37963': 'Alibaba Cloud (AS37963)',
+    '24429': 'Alibaba Cloud (AS24429)',
+    '45090': 'Tencent Cloud (AS45090)',
+    '132203': 'Tencent Cloud (AS132203)',
+    '24940': 'Hetzner (AS24940)',
+    '16276': 'OVH (AS16276)',
+    '31898': 'Oracle Cloud (AS31898)',
+    '20473': 'Vultr (AS20473)',
+    '63949': 'Linode / Akamai (AS63949)',
+    '12876': 'Scaleway (AS12876)',
+    '51167': 'Contabo (AS51167)',
+  };
+
+  const SERVER_DATACENTER_NAME_REGEX =
+    /\b(?:amazon|aws|ec2|google\s*llc|google\s*cloud|googlebot|microsoft\s*corp|microsoft\s*azure|azure|digitalocean|alibaba|aliyun|tencent|hetzner|ovh|ovhcloud|linode|vultr|oracle\s*cloud|scaleway|contabo|choopa|datacamp|m247)\b/i;
+
+  function detectServerBotTraffic({ userAgent, screenSize, asn, eventType }) {
+    const ua = String(userAgent || '');
+    const screen = String(screenSize || '').trim().toLowerCase();
+    const rawAsn = String(asn || '').trim();
+
+    if (eventType === 'BOT_TRAP_TRIGGERED') {
+      return { isBot: true, botReason: 'Dính bẫy Bot ẩn (Honeypot)' };
+    }
+
+    if (SERVER_BOT_UA_REGEX.test(ua)) {
+      const m = ua.match(SERVER_BOT_UA_REGEX);
+      return {
+        isBot: true,
+        botReason: `Bot/Crawler User-Agent (${m ? m[0] : 'automated'})`,
+      };
+    }
+
+    if (
+      /android/i.test(ua) &&
+      /nexus\s*5x/i.test(ua) &&
+      (screen === '412x732' || /mmb29p/i.test(ua) || !screen || screen === 'unknown')
+    ) {
+      return {
+        isBot: true,
+        botReason: 'Giả lập Googlebot/Lighthouse (Android Nexus 5X 412x732)',
+      };
+    }
+
+    const asnDigitsMatch = rawAsn.match(/(?:^|\b)as?(\d{4,7})(?:\b|$)/i) || rawAsn.match(/^(\d{4,7})$/);
+    if (asnDigitsMatch && SERVER_DATACENTER_ASNS[asnDigitsMatch[1]]) {
+      return {
+        isBot: true,
+        botReason: `Datacenter ${SERVER_DATACENTER_ASNS[asnDigitsMatch[1]]}`,
+      };
+    }
+
+    if (rawAsn && SERVER_DATACENTER_NAME_REGEX.test(rawAsn)) {
+      return {
+        isBot: true,
+        botReason: `Datacenter/Cloud (${rawAsn.slice(0, 40)})`,
+      };
+    }
+
+    return { isBot: false, botReason: '' };
+  }
+
   function checkAuthProvisionRateLimit(ip) {
   const now = Date.now();
   const key = ip || 'unknown';
@@ -883,6 +959,8 @@ module.exports = withGlobalErrorHandler('/api/security-audit', async function ha
     'referer',
     'details',
     'hiddenTrap',
+    'isBot',
+    'botReason',
   ]);
 
   if (body.hiddenTrap && String(body.hiddenTrap).trim().length > 0) {
@@ -902,6 +980,28 @@ module.exports = withGlobalErrorHandler('/api/security-audit', async function ha
   const locationLabel =
     [telemetry.city, telemetry.region, telemetry.country].filter(Boolean).join(', ') ||
     sanitizeTextServer(body.location || 'VN', 100);
+  const rawTelemetryAsn = telemetry.asn
+    ? /^\d+$/.test(String(telemetry.asn).trim())
+      ? `AS${String(telemetry.asn).trim()}`
+      : String(telemetry.asn).trim()
+    : '';
+  const resolvedAsn = rawTelemetryAsn || sanitizeTextServer(body.asn || '', 40);
+  const resolvedUserAgent =
+    (telemetry.userAgent && telemetry.userAgent !== 'unknown'
+      ? telemetry.userAgent
+      : '') || sanitizeTextServer(body.userAgent || '', 260);
+  const resolvedScreenSize = sanitizeTextServer(body.screenSize || '', 40);
+
+  const serverBotCheck = detectServerBotTraffic({
+    userAgent: resolvedUserAgent,
+    screenSize: resolvedScreenSize,
+    asn: resolvedAsn,
+    eventType,
+  });
+  const isBotActor = Boolean(serverBotCheck.isBot || body.isBot);
+  const botReason =
+    serverBotCheck.botReason ||
+    (body.isBot ? sanitizeTextServer(body.botReason || 'Bot/Crawler tự động', 120) : '');
 
   const nowIso = new Date().toISOString();
   const safeVisitorId = sanitizeTextServer(body.visitorId || '', 64);
@@ -934,7 +1034,7 @@ module.exports = withGlobalErrorHandler('/api/security-audit', async function ha
     detailAddress: JSON.stringify({
       ip: clientIp,
       location: locationLabel,
-      asn: telemetry.asn || sanitizeTextServer(body.asn || '', 40),
+      asn: resolvedAsn,
       eventType,
       severity,
       path,
@@ -945,10 +1045,12 @@ module.exports = withGlobalErrorHandler('/api/security-audit', async function ha
       sessionId: safeSessionId || undefined,
       visitorNumber: safeVisitorNum,
       isAdminActor: safeIsAdminActor,
+      isBot: isBotActor || undefined,
+      botReason: botReason || undefined,
       customerName: safeCustomerName || undefined,
       customerPhone: safeCustomerPhone || undefined,
-      userAgent: telemetry.userAgent || sanitizeTextServer(body.userAgent || '', 260),
-      screenSize: sanitizeTextServer(body.screenSize || '', 40),
+      userAgent: resolvedUserAgent,
+      screenSize: resolvedScreenSize,
       language: sanitizeTextServer(body.language || 'vi-VN', 30),
       referer:
         sanitizeTextServer(body.referer || '', 220) ||

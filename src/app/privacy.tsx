@@ -10,21 +10,26 @@ import {
     clearSecurityAuditLogs,
     fetchSecurityDashboardData,
     formatFriendlyDuration,
+    isAuditEntryBot,
     parseFriendlyDeviceLabel,
     unblockIpAddress,
     type BlockedIpEntry,
     type SecurityAuditEntry,
     type VisitorProfileSummary,
 } from '@/utils/securityGuard';
+import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import {
     Activity,
     Ban,
+    Bot,
+    Check,
     CheckCircle2,
     ChevronDown,
     ChevronLeft,
     ChevronUp,
     Clock,
+    Copy,
     Eye,
     Globe,
     Home,
@@ -46,6 +51,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
+    Platform,
     ScrollView,
     StyleSheet,
     Text,
@@ -63,8 +69,28 @@ type VisitorFilter =
   | 'hot_leads'
   | 'ordered'
   | 'viewed_product'
-  | 'identified';
+  | 'identified'
+  | 'bots';
 type LogFilter = 'all' | 'alerts' | 'auth' | 'orders' | 'shopping' | 'visits';
+
+const WEB_OVERFLOW_X_HIDDEN =
+  Platform.OS === 'web' ? ({ overflowX: 'hidden' } as any) : undefined;
+const WEB_WRAP_TEXT =
+  Platform.OS === 'web'
+    ? ({
+        whiteSpace: 'normal',
+        overflowWrap: 'break-word',
+        wordBreak: 'break-word',
+      } as any)
+    : undefined;
+const WEB_BREAK_ALL =
+  Platform.OS === 'web'
+    ? ({
+        whiteSpace: 'normal',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-all',
+      } as any)
+    : undefined;
 
 function formatAuditTime(iso: string): string {
   try {
@@ -206,8 +232,10 @@ export default function PrivacyScreen() {
   // View modes & filters
   const [activeTab, setActiveTab] = useState<DashboardTab>('visitors');
   const [hideAdminVisits, setHideAdminVisits] = useState(true);
+  const [hideBotVisits, setHideBotVisits] = useState(true);
   const [visitorFilter, setVisitorFilter] = useState<VisitorFilter>('all');
   const [expandedProfiles, setExpandedProfiles] = useState<Record<string, boolean>>({});
+  const [copiedIpKey, setCopiedIpKey] = useState<string | null>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [manualIpInput, setManualIpInput] = useState('');
@@ -249,7 +277,7 @@ export default function PrivacyScreen() {
     [logs, orders, conversations]
   );
 
-  const customerVisitorProfiles = useMemo(() => {
+  const nonAdminVisitorProfiles = useMemo(() => {
     if (!hideAdminVisits) return allVisitorProfiles;
     return allVisitorProfiles.filter(
       (p) => !p.isAdmin && p.ip !== currentIp
@@ -258,10 +286,32 @@ export default function PrivacyScreen() {
 
   const hiddenAdminCount = Math.max(
     0,
-    allVisitorProfiles.length - customerVisitorProfiles.length
+    allVisitorProfiles.length - nonAdminVisitorProfiles.length
   );
 
-  // High-signal Visitor Metrics
+  // Separate flagged Bots/Crawlers from real human customers
+  const botVisitorProfiles = useMemo(
+    () => nonAdminVisitorProfiles.filter((p) => p.isBot),
+    [nonAdminVisitorProfiles]
+  );
+
+  // Always exclude Bots from "Khách truy cập thật" & "Nguồn Khách Vào Web"
+  const realCustomerProfiles = useMemo(
+    () => nonAdminVisitorProfiles.filter((p) => !p.isBot),
+    [nonAdminVisitorProfiles]
+  );
+
+  const hiddenBotCount = botVisitorProfiles.length;
+
+  const botVisitorKeySet = useMemo(
+    () =>
+      new Set(
+        botVisitorProfiles.flatMap((p) => [p.visitorId, p.profileKey]).filter(Boolean)
+      ),
+    [botVisitorProfiles]
+  );
+
+  // High-signal Visitor Metrics (strictly real human visitors, never inflated by Bots)
   const visitorStats = useMemo(() => {
     let onlineNow = 0;
     let viewedProduct = 0;
@@ -269,7 +319,7 @@ export default function PrivacyScreen() {
     let ordered = 0;
     let identified = 0;
 
-    for (const p of customerVisitorProfiles) {
+    for (const p of realCustomerProfiles) {
       if (p.isOnlineNow) onlineNow += 1;
       if (p.viewedProducts.length > 0) viewedProduct += 1;
       if (
@@ -284,16 +334,16 @@ export default function PrivacyScreen() {
     }
 
     return {
-      totalVisitors: customerVisitorProfiles.length,
+      totalVisitors: realCustomerProfiles.length,
       onlineNow,
       viewedProduct,
       hotLeads,
       ordered,
       identified,
     };
-  }, [customerVisitorProfiles]);
+  }, [realCustomerProfiles]);
 
-  // Traffic Source Breakdown counted per UNIQUE VISITOR (not inflated by raw clicks!)
+  // Traffic Source Breakdown counted per UNIQUE REAL VISITOR (excluding Bots & Admin)
   const trafficBreakdown = useMemo(() => {
     let typedMobile = 0;
     let typedDesktop = 0;
@@ -301,7 +351,7 @@ export default function PrivacyScreen() {
     let tiktokAppOrConfirmed = 0;
     let socialZaloFbIg = 0;
 
-    for (const p of customerVisitorProfiles) {
+    for (const p of realCustomerProfiles) {
       const cat = p.trafficSource.category;
       if (cat === 'google_search') {
         googleSearch += 1;
@@ -323,15 +373,15 @@ export default function PrivacyScreen() {
       tiktokAppOrConfirmed,
       socialZaloFbIg,
     };
-  }, [customerVisitorProfiles]);
+  }, [realCustomerProfiles]);
 
-  // Top Viewed Products across real visitors
+  // Top Viewed Products across real visitors (excluding Bots)
   const topViewedProducts = useMemo(() => {
     const map = new Map<
       string,
       { name: string; viewerCount: number; cartCount: number; maxDwellSec: number }
     >();
-    for (const p of customerVisitorProfiles) {
+    for (const p of realCustomerProfiles) {
       for (const vp of p.viewedProducts) {
         const prev = map.get(vp.name) || {
           name: vp.name,
@@ -357,10 +407,17 @@ export default function PrivacyScreen() {
     return Array.from(map.values())
       .sort((a, b) => b.viewerCount - a.viewerCount || b.cartCount - a.cartCount)
       .slice(0, 6);
-  }, [customerVisitorProfiles]);
+  }, [realCustomerProfiles]);
 
   const filteredVisitors = useMemo(() => {
-    return customerVisitorProfiles.filter((p) => {
+    const basePool =
+      visitorFilter === 'bots'
+        ? botVisitorProfiles
+        : hideBotVisits
+          ? realCustomerProfiles
+          : nonAdminVisitorProfiles;
+
+    return basePool.filter((p) => {
       if (visitorFilter === 'online' && !p.isOnlineNow) return false;
       if (
         visitorFilter === 'hot_leads' &&
@@ -386,18 +443,38 @@ export default function PrivacyScreen() {
         const hay = `${p.displayName} ${p.shortCode} ${p.email || ''} ${
           p.phone || ''
         } ${p.ip} ${p.location} ${p.asn} ${p.deviceSummary} ${
-          p.trafficSource.badgeLabel
-        } ${productNames} ${cartNames}`.toLowerCase();
+          p.botReason || ''
+        } ${p.trafficSource.badgeLabel} ${productNames} ${cartNames}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [customerVisitorProfiles, visitorFilter, searchQuery]);
+  }, [
+    botVisitorProfiles,
+    realCustomerProfiles,
+    nonAdminVisitorProfiles,
+    hideBotVisits,
+    visitorFilter,
+    searchQuery,
+  ]);
 
   const filteredLogs = useMemo(() => {
     return logs.filter((item) => {
       if (hideAdminVisits && (item.isAdminActor || item.ip === currentIp)) {
         if (item.eventType !== 'ADMIN_SECURITY_ACTION') return false;
+      }
+      if (hideBotVisits && filter !== 'alerts') {
+        const isSecurityAlertEvent =
+          item.eventType === 'BOT_TRAP_TRIGGERED' ||
+          item.eventType === 'BLOCKED_IP_ATTEMPT' ||
+          item.eventType === 'RATE_LIMIT_TRIGGERED';
+        if (
+          !isSecurityAlertEvent &&
+          (isAuditEntryBot(item) ||
+            (item.visitorId && botVisitorKeySet.has(item.visitorId)))
+        ) {
+          return false;
+        }
       }
       if (filter === 'alerts') {
         if (
@@ -405,7 +482,8 @@ export default function PrivacyScreen() {
           item.eventType !== 'AUTH_LOGIN_FAILED' &&
           item.eventType !== 'RATE_LIMIT_TRIGGERED' &&
           item.eventType !== 'BOT_TRAP_TRIGGERED' &&
-          item.eventType !== 'BLOCKED_IP_ATTEMPT'
+          item.eventType !== 'BLOCKED_IP_ATTEMPT' &&
+          !isAuditEntryBot(item)
         ) {
           return false;
         }
@@ -437,13 +515,23 @@ export default function PrivacyScreen() {
         const hay = `${item.ip} ${item.location} ${item.userEmail} ${
           item.customerName || ''
         } ${item.customerPhone || ''} ${item.path} ${item.eventType} ${
-          item.userAgent
-        } ${JSON.stringify(item.details || {})} ${srcInfo.badgeLabel}`.toLowerCase();
+          item.botReason || ''
+        } ${item.userAgent} ${JSON.stringify(item.details || {})} ${
+          srcInfo.badgeLabel
+        }`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [logs, filter, searchQuery, hideAdminVisits, currentIp]);
+  }, [
+    logs,
+    filter,
+    searchQuery,
+    hideAdminVisits,
+    hideBotVisits,
+    botVisitorKeySet,
+    currentIp,
+  ]);
 
   const alertCount = useMemo(
     () =>
@@ -453,13 +541,34 @@ export default function PrivacyScreen() {
           l.eventType === 'AUTH_LOGIN_FAILED' ||
           l.eventType === 'RATE_LIMIT_TRIGGERED' ||
           l.eventType === 'BOT_TRAP_TRIGGERED' ||
-          l.eventType === 'BLOCKED_IP_ATTEMPT'
+          l.eventType === 'BLOCKED_IP_ATTEMPT' ||
+          isAuditEntryBot(l)
       ).length,
     [logs]
   );
 
   const toggleExpandProfile = (key: string) => {
     setExpandedProfiles((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCopyIp = async (ip: string, key: string) => {
+    const clean = String(ip || '').trim();
+    if (!clean || clean === 'unknown') return;
+    try {
+      await Clipboard.setStringAsync(clean);
+    } catch {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(clean);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setCopiedIpKey(key);
+    setTimeout(() => {
+      setCopiedIpKey((prev) => (prev === key ? null : prev));
+    }, 1800);
   };
 
   const handleManualBlockIp = async () => {
@@ -525,6 +634,7 @@ export default function PrivacyScreen() {
         key={profile.profileKey}
         style={[
           styles.visitorCard,
+          profile.isBot && styles.visitorCardBot,
           profile.stage === 'ordered' && styles.visitorCardOrdered,
           profile.stage === 'checkout_abandoned' && styles.visitorCardHotLead,
           isBlocked && styles.logCardCritical,
@@ -535,28 +645,36 @@ export default function PrivacyScreen() {
             <View
               style={[
                 styles.visitorAvatar,
-                profile.isIdentified
-                  ? { backgroundColor: '#DCFCE7', borderColor: '#86EFAC' }
-                  : { backgroundColor: '#F5EFE6', borderColor: '#E2D6C5' },
+                profile.isBot
+                  ? { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' }
+                  : profile.isIdentified
+                    ? { backgroundColor: '#DCFCE7', borderColor: '#86EFAC' }
+                    : { backgroundColor: '#F5EFE6', borderColor: '#E2D6C5' },
               ]}>
-              <Text style={styles.visitorAvatarEmoji}>
-                {profile.isAdmin
-                  ? '👑'
-                  : profile.stage === 'ordered'
-                    ? '🛍️'
-                    : profile.isIdentified
-                      ? '👤'
-                      : '🕵️'}
-              </Text>
-              {profile.isOnlineNow && <View style={styles.visitorOnlineDot} />}
+              {profile.isBot ? (
+                <Bot size={19} color="#4338CA" />
+              ) : (
+                <Text style={styles.visitorAvatarEmoji}>
+                  {profile.isAdmin
+                    ? '👑'
+                    : profile.stage === 'ordered'
+                      ? '🛍️'
+                      : profile.isIdentified
+                        ? '👤'
+                        : '🕵️'}
+                </Text>
+              )}
+              {profile.isOnlineNow && !profile.isBot && (
+                <View style={styles.visitorOnlineDot} />
+              )}
             </View>
 
             <View style={{ flex: 1, minWidth: 0 }}>
               <View style={styles.visitorNameLine}>
-                <Text style={styles.visitorNameText} numberOfLines={1}>
+                <Text style={styles.visitorNameText} numberOfLines={2}>
                   {profile.displayName}
                 </Text>
-                {profile.isOnlineNow && (
+                {profile.isOnlineNow && !profile.isBot && (
                   <View style={styles.onlinePill}>
                     <Text style={styles.onlinePillText}>● Đang xem web</Text>
                   </View>
@@ -576,7 +694,11 @@ export default function PrivacyScreen() {
             </View>
           </View>
 
-          <View style={styles.visitorRightTimeBox}>
+          <View
+            style={[
+              styles.visitorRightTimeBox,
+              isMobile && styles.visitorRightTimeBoxMobile,
+            ]}>
             <Text style={styles.visitorRelativeTime}>
               {formatRelativeAgo(profile.lastSeenAt)}
             </Text>
@@ -609,6 +731,15 @@ export default function PrivacyScreen() {
 
         {/* Stage + Traffic Source + Stay Duration Badges */}
         <View style={styles.badgesWrapRow}>
+          {profile.isBot && (
+            <View style={styles.botFlagPill}>
+              <Bot size={12} color="#4338CA" style={{ marginTop: 1, flexShrink: 0 }} />
+              <Text style={styles.botFlagPillText}>
+                Bot/Crawler: {profile.botReason || 'Nhận diện tự động'}
+              </Text>
+            </View>
+          )}
+
           <View
             style={[
               styles.stagePill,
@@ -638,18 +769,31 @@ export default function PrivacyScreen() {
           </View>
 
           <View style={styles.durationPill}>
-            <Clock size={11} color="#5C4332" />
+            <Clock size={11} color="#5C4332" style={{ flexShrink: 0 }} />
             <Text style={styles.durationPillText}>
               Ở lại: {formatFriendlyDuration(profile.estimatedDurationSec)}
             </Text>
           </View>
 
           <View style={styles.networkPill}>
-            <Globe size={11} color="#5C4332" />
-            <Text style={styles.durationPillText}>
+            <Globe size={11} color="#5C4332" style={{ marginTop: 2, flexShrink: 0 }} />
+            <Text style={styles.networkIpText}>
               {profile.location} • IP {profile.ip}
               {profile.asn ? ` (${profile.asn})` : ''}
             </Text>
+            {profile.ip && profile.ip !== 'unknown' && (
+              <TouchableOpacity
+                style={styles.copyIpBtn}
+                onPress={() => handleCopyIp(profile.ip, profile.profileKey)}
+                activeOpacity={0.75}
+                accessibilityLabel="Sao chép địa chỉ IP">
+                {copiedIpKey === profile.profileKey ? (
+                  <Check size={11} color="#15803D" />
+                ) : (
+                  <Copy size={11} color="#5C4332" />
+                )}
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -677,12 +821,13 @@ export default function PrivacyScreen() {
                       <Text style={styles.viewedProdName}>
                         {vp.name}
                         {vp.variant ? ` (${vp.variant})` : ''}
+                        {vp.maxDurationSec >= 10 && (
+                          <Text style={styles.viewedProdDwell}>
+                            {' '}
+                            • xem {formatFriendlyDuration(vp.maxDurationSec)}
+                          </Text>
+                        )}
                       </Text>
-                      {vp.maxDurationSec >= 10 && (
-                        <Text style={styles.viewedProdDwell}>
-                          • xem {formatFriendlyDuration(vp.maxDurationSec)}
-                        </Text>
-                      )}
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -873,8 +1018,8 @@ export default function PrivacyScreen() {
 
           {isAdmin && (
             <>
-              {/* Active Protection Banner + Admin Exclusion Toggle */}
-              <View style={[styles.shieldBanner, isMobile && styles.cardMobile]}>
+              {/* Active Protection Banner + Admin & Bot Exclusion Toggles */}
+              <View style={[styles.shieldBanner, isMobile && styles.cardInnerMobile]}>
                 <View style={styles.shieldBannerTop}>
                   <View style={styles.shieldIconWrap}>
                     <ShieldCheck size={24} color="#15803D" />
@@ -901,6 +1046,7 @@ export default function PrivacyScreen() {
                     <CheckCircle2
                       size={14}
                       color={hideAdminVisits ? '#FFFFFF' : '#166534'}
+                      style={{ marginTop: 2, flexShrink: 0 }}
                     />
                     <Text
                       style={[
@@ -910,6 +1056,38 @@ export default function PrivacyScreen() {
                       {hideAdminVisits
                         ? `Đang lọc sạch lượt của Admin (${hiddenAdminCount} thiết bị Admin đã ẩn)`
                         : 'Đang hiện cả lượt truy cập của Admin'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.botExcludePill,
+                      hideBotVisits && styles.botExcludePillActive,
+                    ]}
+                    onPress={() => {
+                      if (hideBotVisits) {
+                        setHideBotVisits(false);
+                        setActiveTab('visitors');
+                        setVisitorFilter('bots');
+                      } else {
+                        setHideBotVisits(true);
+                        if (visitorFilter === 'bots') setVisitorFilter('all');
+                      }
+                    }}
+                    activeOpacity={0.8}>
+                    <Bot
+                      size={14}
+                      color={hideBotVisits ? '#FFFFFF' : '#3730A3'}
+                      style={{ marginTop: 2, flexShrink: 0 }}
+                    />
+                    <Text
+                      style={[
+                        styles.botExcludeText,
+                        hideBotVisits && { color: '#FFFFFF' },
+                      ]}>
+                      {hideBotVisits
+                        ? `Đã ẩn ${hiddenBotCount} lượt Bot/Crawler`
+                        : `Đang xem ${hiddenBotCount} lượt Bot/Crawler (Bấm để ẩn)`}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1006,22 +1184,27 @@ export default function PrivacyScreen() {
 
               {/* Top Products Customers Actually Looked At */}
               {topViewedProducts.length > 0 && (
-                <View style={[styles.adminCard, isMobile && styles.cardMobile]}>
+                <View style={[styles.adminCard, isMobile && styles.cardInnerMobile]}>
                   <View style={styles.sectionHeaderRow}>
                     <View style={styles.sectionTitleWrap}>
-                      <ShoppingBag size={18} color="#B45309" />
+                      <ShoppingBag size={18} color="#B45309" style={{ flexShrink: 0 }} />
                       <Text style={styles.sectionTitle}>
-                        🔥 Sản Phẩm Được Khách Bấm Xem Nhiều Nhất
+                        Sản Phẩm Được Khách Bấm Xem Nhiều Nhất
                       </Text>
                     </View>
                   </View>
 
                   <View style={styles.topProductsWrap}>
                     {topViewedProducts.map((tp, idx) => (
-                      <View key={tp.name} style={styles.topProductPill}>
+                      <View
+                        key={tp.name}
+                        style={[
+                          styles.topProductPill,
+                          isMobile && styles.topProductPillMobile,
+                        ]}>
                         <Text style={styles.topProductRank}>#{idx + 1}</Text>
                         <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.topProductName} numberOfLines={1}>
+                          <Text style={styles.topProductName} numberOfLines={2}>
                             {tp.name}
                           </Text>
                           <Text style={styles.topProductMeta}>
@@ -1042,145 +1225,237 @@ export default function PrivacyScreen() {
                 </View>
               )}
 
-              {/* Traffic Source Attribution Card (Counted by Unique People, No Bio Link Needed) */}
-              <View style={[styles.adminCard, isMobile && styles.cardMobile]}>
+              {/* Traffic Source Attribution Card (Counted by Unique Real People, Excluding Bots) */}
+              <View style={[styles.adminCard, isMobile && styles.cardInnerMobile]}>
                 <View style={styles.sectionHeaderRow}>
                   <View style={styles.sectionTitleWrap}>
-                    <Globe size={18} color="#047857" />
+                    <Globe size={18} color="#047857" style={{ flexShrink: 0 }} />
                     <Text style={styles.sectionTitle}>
-                      📊 Nguồn Khách Vào Web (Tính Theo Số Người Thật)
+                      Nguồn Khách Vào Web (Tính Theo Số Người Thật)
                     </Text>
                   </View>
                 </View>
 
-                <View style={styles.trafficCardsRow}>
+                <View
+                  style={[
+                    styles.trafficCardsRow,
+                    Platform.OS === 'web'
+                      ? ({
+                          display: 'grid',
+                          gridTemplateColumns: isMobile
+                            ? 'repeat(2, minmax(0, 1fr))'
+                            : 'repeat(4, minmax(0, 1fr))',
+                          gap: 10,
+                        } as any)
+                      : undefined,
+                  ]}>
                   <View
                     style={[
                       styles.trafficSourceBox,
+                      isMobile && styles.trafficSourceBoxMobile,
                       { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
                     ]}>
-                    <Text style={[styles.trafficCountText, { color: '#92400E' }]}>
+                    <Text
+                      style={[
+                        styles.trafficCountText,
+                        isMobile && styles.trafficCountTextMobile,
+                        { color: '#92400E' },
+                      ]}>
                       {trafficBreakdown.typedMobile} người
                     </Text>
-                    <Text style={[styles.trafficTitleText, { color: '#78350F' }]}>
-                      📱 Gõ / Dán tên web trên ĐT
+                    <Text
+                      style={[
+                        styles.trafficTitleText,
+                        isMobile && styles.trafficTitleTextMobile,
+                        { color: '#78350F' },
+                      ]}>
+                      Gõ / Dán web trên ĐT
                     </Text>
-                    <Text style={[styles.trafficDescText, { color: '#92400E' }]}>
-                      Khách xem video/bình luận TikTok thấy tên tiemcuonlen.shop rồi gõ vào Safari/Chrome
+                    <Text
+                      style={[
+                        styles.trafficDescText,
+                        isMobile && styles.trafficDescTextMobile,
+                        { color: '#92400E' },
+                      ]}>
+                      Xem tên tiemcuonlen.shop từ video/bình luận rồi gõ Safari/Chrome
                     </Text>
                   </View>
 
                   <View
                     style={[
                       styles.trafficSourceBox,
+                      isMobile && styles.trafficSourceBoxMobile,
                       { backgroundColor: '#FDF2F8', borderColor: '#FBCFE8' },
                     ]}>
-                    <Text style={[styles.trafficCountText, { color: '#9D174D' }]}>
+                    <Text
+                      style={[
+                        styles.trafficCountText,
+                        isMobile && styles.trafficCountTextMobile,
+                        { color: '#9D174D' },
+                      ]}>
                       {trafficBreakdown.tiktokAppOrConfirmed} người
                     </Text>
-                    <Text style={[styles.trafficTitleText, { color: '#831843' }]}>
-                      🎵 Xác nhận từ kênh TikTok
+                    <Text
+                      style={[
+                        styles.trafficTitleText,
+                        isMobile && styles.trafficTitleTextMobile,
+                        { color: '#831843' },
+                      ]}>
+                      Từ kênh TikTok
                     </Text>
-                    <Text style={[styles.trafficDescText, { color: '#9D174D' }]}>
-                      Khách mở từ tin nhắn TikTok hoặc bấm chọn "Xem từ kênh TikTok" lúc thanh toán
+                    <Text
+                      style={[
+                        styles.trafficDescText,
+                        isMobile && styles.trafficDescTextMobile,
+                        { color: '#9D174D' },
+                      ]}>
+                      Mở trong App TikTok hoặc chọn nguồn TikTok khi đặt hàng
                     </Text>
                   </View>
 
                   <View
                     style={[
                       styles.trafficSourceBox,
+                      isMobile && styles.trafficSourceBoxMobile,
                       { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
                     ]}>
-                    <Text style={[styles.trafficCountText, { color: '#065F46' }]}>
+                    <Text
+                      style={[
+                        styles.trafficCountText,
+                        isMobile && styles.trafficCountTextMobile,
+                        { color: '#065F46' },
+                      ]}>
                       {trafficBreakdown.googleSearch} người
                     </Text>
-                    <Text style={[styles.trafficTitleText, { color: '#064E3B' }]}>
-                      🔍 Tự tìm kiếm Google / Cốc Cốc
+                    <Text
+                      style={[
+                        styles.trafficTitleText,
+                        isMobile && styles.trafficTitleTextMobile,
+                        { color: '#064E3B' },
+                      ]}>
+                      Tìm Google / Cốc Cốc
                     </Text>
-                    <Text style={[styles.trafficDescText, { color: '#047857' }]}>
-                      Khách tự tìm từ khóa đồ len handmade trên Google và bấm vào trang của tiệm
+                    <Text
+                      style={[
+                        styles.trafficDescText,
+                        isMobile && styles.trafficDescTextMobile,
+                        { color: '#047857' },
+                      ]}>
+                      Khách tự tìm từ khóa đồ len handmade rồi bấm vào tiệm
                     </Text>
                   </View>
 
                   <View
                     style={[
                       styles.trafficSourceBox,
+                      isMobile && styles.trafficSourceBoxMobile,
                       { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
                     ]}>
-                    <Text style={[styles.trafficCountText, { color: '#075985' }]}>
+                    <Text
+                      style={[
+                        styles.trafficCountText,
+                        isMobile && styles.trafficCountTextMobile,
+                        { color: '#075985' },
+                      ]}>
                       {trafficBreakdown.socialZaloFbIg +
                         trafficBreakdown.typedDesktop}{' '}
                       người
                     </Text>
-                    <Text style={[styles.trafficTitleText, { color: '#0C4A6E' }]}>
-                      💻 Máy tính & Zalo / FB / IG
+                    <Text
+                      style={[
+                        styles.trafficTitleText,
+                        isMobile && styles.trafficTitleTextMobile,
+                        { color: '#0C4A6E' },
+                      ]}>
+                      Máy tính & Zalo/FB/IG
                     </Text>
-                    <Text style={[styles.trafficDescText, { color: '#0369A1' }]}>
-                      {trafficBreakdown.typedDesktop} người trên Máy tính •{' '}
-                      {trafficBreakdown.socialZaloFbIg} người từ Zalo/FB/IG
+                    <Text
+                      style={[
+                        styles.trafficDescText,
+                        isMobile && styles.trafficDescTextMobile,
+                        { color: '#0369A1' },
+                      ]}>
+                      {trafficBreakdown.typedDesktop} Máy tính •{' '}
+                      {trafficBreakdown.socialZaloFbIg} từ Zalo/FB/IG
                     </Text>
                   </View>
                 </View>
               </View>
 
               {/* Main Switcher: Visitor Profiles vs Raw Security Logs + IP Blocklist */}
-              <View style={[styles.adminCard, isMobile && styles.cardMobile]}>
+              <View style={[styles.adminCard, isMobile && styles.cardInnerMobile]}>
                 <View style={styles.modeSwitchBar}>
                   <TouchableOpacity
                     style={[
                       styles.modeSwitchBtn,
+                      isMobile && styles.modeSwitchBtnMobile,
                       activeTab === 'visitors' && styles.modeSwitchBtnActive,
                     ]}
                     onPress={() => setActiveTab('visitors')}
                     activeOpacity={0.85}>
                     <Users
-                      size={16}
+                      size={15}
                       color={
                         activeTab === 'visitors' ? COLORS.white : COLORS.darkText
                       }
+                      style={{ flexShrink: 0 }}
                     />
                     <Text
                       style={[
                         styles.modeSwitchText,
+                        isMobile && styles.modeSwitchTextMobile,
                         activeTab === 'visitors' && styles.modeSwitchTextActive,
-                      ]}>
-                      👤 Hồ Sơ Từng Khách ({customerVisitorProfiles.length})
+                      ]}
+                      numberOfLines={1}>
+                      Hồ Sơ Từng Khách ({realCustomerProfiles.length})
                     </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[
                       styles.modeSwitchBtn,
+                      isMobile && styles.modeSwitchBtnMobile,
                       activeTab === 'raw_logs' && styles.modeSwitchBtnActive,
                     ]}
                     onPress={() => setActiveTab('raw_logs')}
                     activeOpacity={0.85}>
                     <ShieldAlert
-                      size={16}
+                      size={15}
                       color={
                         activeTab === 'raw_logs' ? COLORS.white : COLORS.darkText
                       }
+                      style={{ flexShrink: 0 }}
                     />
                     <Text
                       style={[
                         styles.modeSwitchText,
+                        isMobile && styles.modeSwitchTextMobile,
                         activeTab === 'raw_logs' && styles.modeSwitchTextActive,
-                      ]}>
-                      🛡️ Nhật Ký Kỹ Thuật & Chặn IP ({logs.length})
+                      ]}
+                      numberOfLines={1}>
+                      {isMobile
+                        ? `Nhật Ký Kỹ Thuật (${filteredLogs.length})`
+                        : `Nhật Ký Kỹ Thuật & Chặn IP (${filteredLogs.length})`}
                     </Text>
                   </TouchableOpacity>
                 </View>
 
                 {/* Shared Search Bar + Refresh / Clear Buttons */}
                 <View style={styles.toolbarRow}>
-                  <View style={[styles.searchBar, { flex: 1, marginBottom: 0 }]}>
-                    <Search size={16} color={COLORS.mediumText} />
+                  <View
+                    style={[
+                      styles.searchBar,
+                      isMobile
+                        ? { width: '100%', marginBottom: 0 }
+                        : { flex: 1, marginBottom: 0 },
+                    ]}>
+                    <Search size={16} color={COLORS.mediumText} style={{ flexShrink: 0 }} />
                     <TextInput
                       style={styles.searchInput}
                       placeholder={
                         activeTab === 'visitors'
-                          ? 'Tìm theo tên khách, SĐT, email, tên sản phẩm đã xem, tỉnh thành, iPhone...'
-                          : 'Tìm theo IP, email, đường dẫn (/product, /checkout), thiết bị...'
+                          ? 'Tìm tên khách, SĐT, email, SP đã xem, IP...'
+                          : 'Tìm theo IP, email, đường dẫn, thiết bị...'
                       }
                       placeholderTextColor={COLORS.lightText}
                       value={searchQuery}
@@ -1231,7 +1506,7 @@ export default function PrivacyScreen() {
                           },
                           {
                             id: 'hot_leads',
-                            label: `🔥 Bỏ giỏ / Vào thanh toán (${visitorStats.hotLeads})`,
+                            label: `🔥 Bỏ giỏ / Sắp mua (${visitorStats.hotLeads})`,
                           },
                           {
                             id: 'viewed_product',
@@ -1243,23 +1518,37 @@ export default function PrivacyScreen() {
                           },
                           {
                             id: 'identified',
-                            label: `👤 Đã rõ Tên/SĐT/Email (${visitorStats.identified})`,
+                            label: `Đã rõ Tên/SĐT/Email (${visitorStats.identified})`,
                           },
+                          ...(hiddenBotCount > 0
+                            ? [
+                                {
+                                  id: 'bots' as VisitorFilter,
+                                  label: `Bot / Crawler (${hiddenBotCount})`,
+                                },
+                              ]
+                            : []),
                         ] as { id: VisitorFilter; label: string }[]
                       ).map((tab) => {
                         const active = visitorFilter === tab.id;
+                        const isBotChip = tab.id === 'bots';
                         return (
                           <TouchableOpacity
                             key={tab.id}
                             style={[
                               styles.filterChip,
-                              active && styles.filterChipActive,
+                              isBotChip && styles.filterChipBot,
+                              active &&
+                                (isBotChip
+                                  ? styles.filterChipBotActive
+                                  : styles.filterChipActive),
                             ]}
                             onPress={() => setVisitorFilter(tab.id)}
                             activeOpacity={0.8}>
                             <Text
                               style={[
                                 styles.filterChipText,
+                                isBotChip && { color: '#3730A3' },
                                 active && styles.filterChipTextActive,
                               ]}>
                               {tab.label}
@@ -1299,7 +1588,10 @@ export default function PrivacyScreen() {
 
                       <View style={[styles.blockInputRow, { marginTop: 8 }]}>
                         <TextInput
-                          style={[styles.blockInput, { flex: 1, minWidth: 140 }]}
+                          style={[
+                            styles.blockInput,
+                            isMobile ? { width: '100%' } : { flex: 1, minWidth: 140 },
+                          ]}
                           placeholder="Nhập IP cần chặn (VD: 103.199.x.x)"
                           placeholderTextColor={COLORS.lightText}
                           value={manualIpInput}
@@ -1309,7 +1601,7 @@ export default function PrivacyScreen() {
                         <TextInput
                           style={[
                             styles.blockInput,
-                            { flex: 1.4, minWidth: 170 },
+                            isMobile ? { width: '100%' } : { flex: 1.4, minWidth: 170 },
                           ]}
                           placeholder="Lý do chặn (tùy chọn)"
                           placeholderTextColor={COLORS.lightText}
@@ -1317,7 +1609,10 @@ export default function PrivacyScreen() {
                           onChangeText={setManualReasonInput}
                         />
                         <TouchableOpacity
-                          style={styles.blockAddBtn}
+                          style={[
+                            styles.blockAddBtn,
+                            isMobile && { width: '100%' },
+                          ]}
                           onPress={handleManualBlockIp}
                           activeOpacity={0.8}>
                           <Ban size={14} color={COLORS.white} />
@@ -1436,13 +1731,26 @@ export default function PrivacyScreen() {
 
                               <View style={styles.logGrid}>
                                 <View style={styles.logField}>
-                                  <Globe size={13} color={COLORS.primary} />
+                                  <Globe size={13} color={COLORS.primary} style={{ flexShrink: 0 }} />
                                   <Text style={styles.logFieldLabel}>
                                     IP & Mạng:
                                   </Text>
                                   <Text style={styles.logFieldValueBold}>
                                     {item.ip}
                                   </Text>
+                                  {item.ip && item.ip !== 'unknown' && (
+                                    <TouchableOpacity
+                                      style={styles.copyIpBtn}
+                                      onPress={() => handleCopyIp(item.ip, `log_${item.id}`)}
+                                      activeOpacity={0.75}
+                                      accessibilityLabel="Sao chép địa chỉ IP">
+                                      {copiedIpKey === `log_${item.id}` ? (
+                                        <Check size={11} color="#15803D" />
+                                      ) : (
+                                        <Copy size={11} color="#5C4332" />
+                                      )}
+                                    </TouchableOpacity>
+                                  )}
                                   <Text style={styles.logFieldSub}>
                                     ({item.location}
                                     {item.asn ? ` • ${item.asn}` : ''})
@@ -1620,15 +1928,32 @@ export default function PrivacyScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: COLORS.cream },
-  scroll: { flex: 1 },
+  safe: {
+    flex: 1,
+    width: '100%',
+    maxWidth: '100%',
+    backgroundColor: COLORS.cream,
+    overflow: 'hidden',
+    ...WEB_OVERFLOW_X_HIDDEN,
+  },
+  scroll: {
+    flex: 1,
+    width: '100%',
+    maxWidth: '100%',
+    ...WEB_OVERFLOW_X_HIDDEN,
+  },
   scrollContent: {
     paddingBottom: 40,
+    width: '100%',
+    maxWidth: '100%',
+    ...WEB_OVERFLOW_X_HIDDEN,
   },
   container: {
     width: '100%',
     maxWidth: 980,
     alignSelf: 'center',
+    overflow: 'hidden',
+    ...WEB_OVERFLOW_X_HIDDEN,
   },
   header: {
     flexDirection: 'row',
@@ -1637,6 +1962,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.md,
     gap: 8,
+    minWidth: 0,
   },
   headerMobile: {
     paddingHorizontal: 12,
@@ -1645,6 +1971,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
   },
   backBtn: {
     width: 40,
@@ -1671,20 +1998,26 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
     ...SHADOWS.small,
   },
   headerTitle: {
     flex: 1,
+    minWidth: 0,
     textAlign: 'center',
     fontSize: 19,
     fontWeight: '800',
     color: COLORS.darkText,
   },
   headerTitleMobile: {
-    fontSize: 15.5,
+    fontSize: 15,
   },
   cardMobile: {
     marginHorizontal: 12,
+  },
+  cardInnerMobile: {
+    marginHorizontal: 12,
+    padding: 12,
   },
   shieldBanner: {
     backgroundColor: '#F4FBF6',
@@ -1694,25 +2027,30 @@ const styles = StyleSheet.create({
     padding: 15,
     borderWidth: 1,
     borderColor: '#BBF7D0',
+    minWidth: 0,
+    overflow: 'hidden',
     ...SHADOWS.small,
   },
   shieldBannerTop: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 12,
+    minWidth: 0,
   },
   shieldIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: '#DCFCE7',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   shieldTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '800',
     color: '#14532D',
+    ...WEB_WRAP_TEXT,
   },
   shieldSub: {
     fontSize: 12,
@@ -1720,23 +2058,29 @@ const styles = StyleSheet.create({
     marginTop: 2,
     fontWeight: '600',
     lineHeight: 17,
+    ...WEB_BREAK_ALL,
   },
   adminFilterToggleRow: {
     marginTop: 10,
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+    width: '100%',
+    minWidth: 0,
   },
   adminExcludePill: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    alignItems: 'flex-start',
+    gap: 7,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
+    paddingVertical: 8,
+    borderRadius: 16,
     backgroundColor: '#DCFCE7',
     borderWidth: 1,
     borderColor: '#86EFAC',
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   adminExcludePillActive: {
     backgroundColor: '#15803D',
@@ -1746,6 +2090,39 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     color: '#166534',
+    lineHeight: 17,
+    textAlign: 'left',
+    flexShrink: 1,
+    minWidth: 0,
+    ...WEB_WRAP_TEXT,
+  },
+  botExcludePill: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  botExcludePillActive: {
+    backgroundColor: '#4338CA',
+    borderColor: '#4338CA',
+  },
+  botExcludeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#3730A3',
+    lineHeight: 17,
+    textAlign: 'left',
+    flexShrink: 1,
+    minWidth: 0,
+    ...WEB_WRAP_TEXT,
   },
 
   /* Metrics Grid */
@@ -1755,10 +2132,11 @@ const styles = StyleSheet.create({
     gap: 8,
     marginHorizontal: SPACING.lg,
     marginBottom: SPACING.md,
+    minWidth: 0,
   },
   metricCard: {
     flex: 1,
-    minWidth: 102,
+    minWidth: 96,
     backgroundColor: COLORS.white,
     borderRadius: 15,
     paddingVertical: 11,
@@ -1795,6 +2173,8 @@ const styles = StyleSheet.create({
     padding: 15,
     borderWidth: 1,
     borderColor: '#EADFD2',
+    minWidth: 0,
+    overflow: 'hidden',
     ...SHADOWS.small,
   },
   sectionHeaderRow: {
@@ -1804,18 +2184,22 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 10,
+    minWidth: 0,
   },
   sectionTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flexShrink: 1,
+    minWidth: 0,
   },
   sectionTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: '800',
     color: COLORS.darkText,
     flexShrink: 1,
+    minWidth: 0,
+    ...WEB_WRAP_TEXT,
   },
 
   /* Top Viewed Products */
@@ -1823,6 +2207,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+    minWidth: 0,
   },
   topProductPill: {
     flexDirection: 'row',
@@ -1830,12 +2215,18 @@ const styles = StyleSheet.create({
     gap: 8,
     flex: 1,
     minWidth: 220,
+    maxWidth: '100%',
     backgroundColor: '#FFFDF9',
     borderWidth: 1,
     borderColor: '#EDE0D1',
     borderRadius: 12,
     paddingHorizontal: 11,
     paddingVertical: 8,
+  },
+  topProductPillMobile: {
+    minWidth: '100%',
+    flex: 0,
+    width: '100%',
   },
   topProductRank: {
     fontSize: 13,
@@ -1845,16 +2236,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 8,
+    flexShrink: 0,
   },
   topProductName: {
     fontSize: 13,
     fontWeight: '800',
     color: COLORS.darkText,
+    ...WEB_WRAP_TEXT,
   },
   topProductMeta: {
     fontSize: 11.5,
     color: COLORS.mediumText,
     marginTop: 1,
+    ...WEB_WRAP_TEXT,
   },
 
   /* Traffic Source Cards */
@@ -1862,48 +2256,77 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
+    width: '100%',
+    minWidth: 0,
   },
   trafficSourceBox: {
     flex: 1,
-    minWidth: 165,
+    minWidth: 0,
+    maxWidth: '100%',
     borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     gap: 4,
+    overflow: 'hidden',
+  },
+  trafficSourceBoxMobile: {
+    padding: 10,
+    gap: 3,
+    ...(Platform.OS !== 'web' ? { flex: 0, width: '48%' } : {}),
   },
   trafficCountText: {
     fontSize: 20,
     fontWeight: '900',
   },
+  trafficCountTextMobile: {
+    fontSize: 17,
+  },
   trafficTitleText: {
     fontSize: 12,
     fontWeight: '800',
+    ...WEB_WRAP_TEXT,
+  },
+  trafficTitleTextMobile: {
+    fontSize: 11.5,
+    lineHeight: 15,
   },
   trafficDescText: {
     fontSize: 11,
     lineHeight: 15,
+    ...WEB_WRAP_TEXT,
+  },
+  trafficDescTextMobile: {
+    fontSize: 10.5,
+    lineHeight: 14,
   },
 
   /* Mode Switcher */
   modeSwitchBar: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+    flexWrap: 'nowrap',
+    gap: 6,
     marginBottom: 12,
     backgroundColor: '#F5EFE6',
-    padding: 5,
+    padding: 4,
     borderRadius: 14,
+    minWidth: 0,
+    width: '100%',
   },
   modeSwitchBtn: {
     flex: 1,
-    minWidth: 160,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 6,
     paddingVertical: 9,
     paddingHorizontal: 10,
     borderRadius: 10,
+  },
+  modeSwitchBtnMobile: {
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    gap: 5,
   },
   modeSwitchBtnActive: {
     backgroundColor: '#3D2B1F',
@@ -1913,6 +2336,10 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: COLORS.darkText,
+    flexShrink: 1,
+  },
+  modeSwitchTextMobile: {
+    fontSize: 11.5,
   },
   modeSwitchTextActive: {
     color: COLORS.white,
@@ -1924,10 +2351,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginBottom: 10,
+    minWidth: 0,
   },
   headerActionBtns: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
   },
   smallActionBtn: {
@@ -1955,10 +2384,17 @@ const styles = StyleSheet.create({
   visitorCard: {
     backgroundColor: '#FCF9F5',
     borderRadius: 16,
-    padding: 14,
+    padding: 13,
     borderWidth: 1.5,
     borderColor: '#E6DDD0',
     gap: 10,
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
+  },
+  visitorCardBot: {
+    backgroundColor: '#F8FAFF',
+    borderColor: '#C7D2FE',
   },
   visitorCardOrdered: {
     backgroundColor: '#F6FEF9',
@@ -1974,25 +2410,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: 8,
+    minWidth: 0,
   },
   visitorIdentityLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     flex: 1,
-    minWidth: 200,
+    minWidth: 0,
   },
   visitorAvatar: {
     position: 'relative',
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   visitorAvatarEmoji: {
-    fontSize: 19,
+    fontSize: 18,
   },
   visitorOnlineDot: {
     position: 'absolute',
@@ -2010,11 +2448,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
+    minWidth: 0,
   },
   visitorNameText: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '900',
     color: COLORS.darkText,
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
   onlinePill: {
     backgroundColor: '#DCFCE7',
@@ -2043,9 +2484,18 @@ const styles = StyleSheet.create({
     color: COLORS.mediumText,
     fontWeight: '600',
     marginTop: 2,
+    ...WEB_WRAP_TEXT,
   },
   visitorRightTimeBox: {
     alignItems: 'flex-end',
+    flexShrink: 0,
+  },
+  visitorRightTimeBoxMobile: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 2,
   },
   visitorRelativeTime: {
     fontSize: 12,
@@ -2069,43 +2519,81 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
+    minWidth: 0,
   },
   contactItemsWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 12,
+    gap: 10,
     flex: 1,
+    minWidth: 0,
   },
   contactInlineItem: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    maxWidth: '100%',
+    minWidth: 0,
   },
   contactValueBold: {
     fontSize: 12.5,
     fontWeight: '900',
     color: '#065F46',
+    flexShrink: 1,
+    ...WEB_BREAK_ALL,
   },
   contactValueText: {
     fontSize: 12,
     fontWeight: '700',
     color: '#047857',
+    flexShrink: 1,
+    ...WEB_BREAK_ALL,
   },
 
   badgesWrapRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
+    width: '100%',
+    minWidth: 0,
+  },
+  botFlagPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 12,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  botFlagPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#3730A3',
+    flexShrink: 1,
+    minWidth: 0,
+    lineHeight: 16,
+    ...WEB_WRAP_TEXT,
   },
   stagePill: {
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 12,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   stagePillText: {
     fontSize: 11.5,
     fontWeight: '800',
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
   durationPill: {
     flexDirection: 'row',
@@ -2114,21 +2602,49 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3EFEA',
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 12,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   networkPill: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+    alignItems: 'flex-start',
+    gap: 5,
     backgroundColor: '#F3EFEA',
     paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
+    paddingVertical: 5,
+    borderRadius: 12,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   durationPillText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#5C4332',
+    flexShrink: 1,
+    minWidth: 0,
+    ...WEB_WRAP_TEXT,
+  },
+  networkIpText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#5C4332',
+    lineHeight: 16,
+    flexShrink: 1,
+    minWidth: 0,
+    ...WEB_BREAK_ALL,
+  },
+  copyIpBtn: {
+    padding: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+    borderWidth: 1,
+    borderColor: '#DFD2C3',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
 
   /* Product Interest Summary inside Visitor Card */
@@ -2139,36 +2655,47 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EBE0D2',
     gap: 8,
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
   },
   interestGroup: {
     gap: 5,
+    minWidth: 0,
+    maxWidth: '100%',
   },
   interestLabel: {
     fontSize: 11.5,
     fontWeight: '800',
     color: '#78350F',
+    ...WEB_WRAP_TEXT,
   },
   productChipsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
+    minWidth: 0,
+    maxWidth: '100%',
   },
   viewedProdChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 4,
+    alignSelf: 'flex-start',
     backgroundColor: '#FFFBEB',
     borderWidth: 1,
     borderColor: '#FDE68A',
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 8,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   viewedProdName: {
     fontSize: 12,
     fontWeight: '700',
     color: '#78350F',
+    lineHeight: 17,
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
   viewedProdDwell: {
     fontSize: 11,
@@ -2176,30 +2703,44 @@ const styles = StyleSheet.create({
     color: '#B45309',
   },
   cartProdChip: {
+    alignSelf: 'flex-start',
     backgroundColor: '#F0F9FF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 8,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   cartProdText: {
     fontSize: 12,
     fontWeight: '800',
     color: '#0369A1',
+    lineHeight: 17,
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
   orderProdChip: {
+    alignSelf: 'flex-start',
     backgroundColor: '#DCFCE7',
     borderWidth: 1,
     borderColor: '#86EFAC',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
+    maxWidth: '100%',
+    flexShrink: 1,
+    minWidth: 0,
   },
   orderProdText: {
     fontSize: 12,
     fontWeight: '900',
     color: '#15803D',
+    lineHeight: 17,
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
 
   visitorFooterActions: {
@@ -2211,42 +2752,53 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     borderTopWidth: 1,
     borderTopColor: 'rgba(61,43,31,0.08)',
+    minWidth: 0,
   },
   timelineToggleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingVertical: 4,
+    flexShrink: 1,
+    minWidth: 0,
   },
   timelineToggleText: {
     fontSize: 12,
     fontWeight: '800',
     color: COLORS.primary,
+    flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
 
   /* Timeline Steps */
   timelineContainer: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
-    padding: 12,
+    padding: 11,
     borderWidth: 1,
     borderColor: '#E8DDD0',
     gap: 2,
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
   },
   timelineHeaderTitle: {
     fontSize: 12,
     fontWeight: '800',
     color: COLORS.darkText,
     marginBottom: 8,
+    ...WEB_WRAP_TEXT,
   },
   timelineRow: {
     flexDirection: 'row',
     alignItems: 'stretch',
     gap: 10,
+    minWidth: 0,
   },
   timelineLeftRail: {
     width: 24,
     alignItems: 'center',
+    flexShrink: 0,
   },
   timelineDot: {
     width: 24,
@@ -2274,24 +2826,29 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 8,
+    minWidth: 0,
   },
   timelineStepTitle: {
     flex: 1,
+    minWidth: 0,
     fontSize: 12.5,
     fontWeight: '700',
     color: COLORS.darkText,
     lineHeight: 17,
+    ...WEB_WRAP_TEXT,
   },
   timelineStepTime: {
     fontSize: 11,
     fontWeight: '600',
     color: COLORS.lightText,
+    flexShrink: 0,
   },
   timelineStepSub: {
     fontSize: 11.5,
     color: COLORS.mediumText,
     marginTop: 2,
     lineHeight: 16,
+    ...WEB_WRAP_TEXT,
   },
 
   emptyBox: {
@@ -2324,17 +2881,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F3D8D8',
     marginBottom: 12,
+    minWidth: 0,
+    overflow: 'hidden',
   },
   inlineBlockTitle: {
     fontSize: 13.5,
     fontWeight: '800',
     color: '#991B1B',
+    flexShrink: 1,
   },
   blockInputRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 8,
+    minWidth: 0,
   },
   blockInput: {
     backgroundColor: '#FAF6F0',
@@ -2365,6 +2926,7 @@ const styles = StyleSheet.create({
   blockedListWrap: {
     gap: 8,
     marginTop: 4,
+    minWidth: 0,
   },
   blockedItemRow: {
     flexDirection: 'row',
@@ -2377,16 +2939,19 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 9,
+    minWidth: 0,
   },
   blockedIpText: {
     fontSize: 13.5,
     fontWeight: '800',
     color: '#991B1B',
+    ...WEB_BREAK_ALL,
   },
   blockedReasonText: {
     fontSize: 11.5,
     color: '#7F1D1D',
     marginTop: 2,
+    ...WEB_WRAP_TEXT,
   },
   unblockBtn: {
     backgroundColor: COLORS.white,
@@ -2395,6 +2960,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
+    flexShrink: 0,
   },
   unblockBtnText: {
     fontSize: 12,
@@ -2406,6 +2972,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     marginBottom: 12,
+    minWidth: 0,
   },
   filterChip: {
     paddingHorizontal: 11,
@@ -2414,10 +2981,19 @@ const styles = StyleSheet.create({
     backgroundColor: '#F5EFE6',
     borderWidth: 1,
     borderColor: '#E6DDD0',
+    maxWidth: '100%',
   },
   filterChipActive: {
     backgroundColor: COLORS.primary,
     borderColor: COLORS.primary,
+  },
+  filterChipBot: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#C7D2FE',
+  },
+  filterChipBotActive: {
+    backgroundColor: '#4338CA',
+    borderColor: '#4338CA',
   },
   filterChipText: {
     fontSize: 12,
@@ -2438,7 +3014,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 7,
     marginBottom: 12,
-    minWidth: 200,
+    minWidth: 0,
+    maxWidth: '100%',
   },
   searchInput: {
     flex: 1,
@@ -2454,6 +3031,7 @@ const styles = StyleSheet.create({
   },
   logList: {
     gap: 12,
+    minWidth: 0,
   },
   logCard: {
     backgroundColor: '#FCF9F5',
@@ -2462,6 +3040,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E6DDD0',
     gap: 8,
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
   },
   logCardWarning: {
     backgroundColor: '#FFFBEB',
@@ -2477,15 +3058,19 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     flexWrap: 'wrap',
     gap: 6,
+    minWidth: 0,
   },
   eventBadge: {
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
+    maxWidth: '100%',
+    flexShrink: 1,
   },
   eventBadgeText: {
     fontSize: 12,
     fontWeight: '800',
+    ...WEB_WRAP_TEXT,
   },
   timeRow: {
     flexDirection: 'row',
@@ -2499,12 +3084,14 @@ const styles = StyleSheet.create({
   },
   logGrid: {
     gap: 5,
+    minWidth: 0,
   },
   logField: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 5,
+    minWidth: 0,
   },
   logFieldLabel: {
     fontSize: 12,
@@ -2515,27 +3102,36 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: COLORS.darkText,
+    flexShrink: 1,
+    ...WEB_BREAK_ALL,
   },
   logFieldValue: {
     fontSize: 12.5,
     fontWeight: '600',
     color: COLORS.darkText,
+    flexShrink: 1,
+    ...WEB_BREAK_ALL,
   },
   logFieldSub: {
     fontSize: 11.5,
     color: COLORS.mediumText,
     flexShrink: 1,
+    ...WEB_WRAP_TEXT,
   },
   detailsBox: {
     backgroundColor: 'rgba(61,43,31,0.05)',
     borderRadius: 8,
     paddingHorizontal: 9,
     paddingVertical: 6,
+    minWidth: 0,
+    maxWidth: '100%',
+    overflow: 'hidden',
   },
   detailsText: {
     fontSize: 11.5,
     color: '#4B382A',
     fontFamily: 'monospace',
+    ...WEB_BREAK_ALL,
   },
   logBottomActions: {
     flexDirection: 'row',
@@ -2546,6 +3142,7 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     borderTopWidth: 1,
     borderTopColor: 'rgba(61,43,31,0.08)',
+    minWidth: 0,
   },
   ipActionBtn: {
     flexDirection: 'row',
@@ -2557,6 +3154,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
+    flexShrink: 0,
   },
   ipActionBtnUnblock: {
     backgroundColor: '#DCFCE7',
@@ -2574,6 +3172,8 @@ const styles = StyleSheet.create({
     padding: SPACING.lg,
     borderWidth: 1,
     borderColor: '#EADFD2',
+    minWidth: 0,
+    overflow: 'hidden',
     ...SHADOWS.small,
   },
   policyHeaderTitle: {
