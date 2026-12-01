@@ -271,21 +271,37 @@ export function ShopChatWidget() {
     }
   }, [isOpen, displayedMessages.length, pendingProduct, activeAdminConversation?.conversationId]);
 
-  // Hide widget on login/register pages, and hide floating launcher on checkout/payment/cart/form pages when closed
+  // Hide widget on login/register and any /admin/* routes, and hide floating launcher on checkout/payment/cart/admin screens when closed
   const normalizedRoute = pathname.replace(/^\//, '');
-  if (normalizedRoute === 'login' || normalizedRoute === 'register') {
+  const isAdminRoute =
+    normalizedRoute === 'admin' ||
+    normalizedRoute.startsWith('admin/') ||
+    normalizedRoute === 'manage-products' ||
+    normalizedRoute === 'add-product' ||
+    normalizedRoute.startsWith('edit-product/') ||
+    normalizedRoute === 'payment-methods' ||
+    (isAdmin && normalizedRoute === 'privacy');
+
+  if (
+    normalizedRoute === 'login' ||
+    normalizedRoute === 'register' ||
+    normalizedRoute === 'admin' ||
+    normalizedRoute.startsWith('admin/')
+  ) {
+    return null;
+  }
+
+  // Completely hide floating chat bubble on Admin routes so it never covers admin controls or text
+  if (!isOpen && isAdminRoute) {
     return null;
   }
 
   const hideFloatingLauncherOnRoute =
     normalizedRoute === 'checkout' ||
     normalizedRoute === 'cart' ||
-    normalizedRoute === 'add-product' ||
-    normalizedRoute === 'payment-methods' ||
     normalizedRoute.startsWith('orders/') ||
     normalizedRoute.startsWith('payment/') ||
     normalizedRoute.startsWith('product/') ||
-    normalizedRoute.startsWith('edit-product/') ||
     normalizedRoute.startsWith('addresses/') ||
     normalizedRoute.startsWith('profile/');
 

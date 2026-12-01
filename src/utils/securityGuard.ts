@@ -38,6 +38,8 @@ export interface SecurityAuditEntry {
   sessionId?: string;
   visitorNumber?: number;
   isAdminActor?: boolean;
+  isBot?: boolean;
+  botReason?: string;
   customerName?: string;
   customerPhone?: string;
   userAgent: string;
@@ -84,6 +86,8 @@ export interface VisitorProfileSummary {
   displayName: string;
   isIdentified: boolean;
   isAdmin: boolean;
+  isBot: boolean;
+  botReason?: string;
   email: string | null;
   phone: string | null;
   ip: string;
@@ -154,6 +158,196 @@ const KNOWN_ADMIN_EMAILS = new Set([
 export function isKnownAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   return KNOWN_ADMIN_EMAILS.has(String(email).trim().toLowerCase());
+}
+
+const CLIENT_BOT_UA_REGEX =
+  /(?:(?:bot|crawler|spider|lighthouse|headless|puppeteer|playwright|scrapy|selenium|phantomjs|ahrefs|semrush|bingpreview|facebookexternalhit|meta-externalagent|pagespeed|gtmetrix|pingdom|uptimerobot|dataprovider|censys|shodan|zgrab|masscan|postmanruntime)|(?:\b(?:curl|python|wget|slurp|yandex|baidu|nmap|nikto|sqlmap|go-http-client|python-requests|python-urllib|libwww-perl|axios|node-fetch)\b))/i;
+
+const DATACENTER_ASN_LABELS: Record<string, string> = {
+  '16509': 'Amazon AWS (AS16509)',
+  '14618': 'Amazon AWS (AS14618)',
+  '15169': 'Google Cloud / Googlebot (AS15169)',
+  '396982': 'Google Cloud (AS396982)',
+  '19527': 'Google Cloud (AS19527)',
+  '36040': 'Google Cloud (AS36040)',
+  '8075': 'Microsoft Azure (AS8075)',
+  '8068': 'Microsoft Azure (AS8068)',
+  '14061': 'DigitalOcean (AS14061)',
+  '45102': 'Alibaba Cloud (AS45102)',
+  '37963': 'Alibaba Cloud (AS37963)',
+  '24429': 'Alibaba Cloud (AS24429)',
+  '45090': 'Tencent Cloud (AS45090)',
+  '132203': 'Tencent Cloud (AS132203)',
+  '24940': 'Hetzner (AS24940)',
+  '16276': 'OVH (AS16276)',
+  '31898': 'Oracle Cloud (AS31898)',
+  '20473': 'Vultr (AS20473)',
+  '63949': 'Linode / Akamai (AS63949)',
+  '12876': 'Scaleway (AS12876)',
+  '51167': 'Contabo (AS51167)',
+};
+
+const DATACENTER_NAME_REGEX =
+  /\b(?:amazon|aws|ec2|google\s*llc|google\s*cloud|googlebot|microsoft\s*corp|microsoft\s*azure|azure|digitalocean|alibaba|aliyun|tencent|hetzner|ovh|ovhcloud|linode|vultr|oracle\s*cloud|scaleway|contabo|choopa|datacamp|m247)\b/i;
+
+const US_EU_COUNTRY_CODES = new Set([
+  'US',
+  'USA',
+  'GB',
+  'UK',
+  'DE',
+  'FR',
+  'NL',
+  'IE',
+  'FI',
+  'SE',
+  'PL',
+  'IT',
+  'ES',
+  'BE',
+  'AT',
+  'CH',
+  'CZ',
+  'DK',
+  'NO',
+  'RO',
+  'BG',
+  'PT',
+  'LU',
+  'HU',
+  'GR',
+  'SK',
+  'HR',
+  'LT',
+  'LV',
+  'EE',
+  'SI',
+  'CY',
+  'MT',
+  'UA',
+]);
+
+const US_EU_LOCATION_REGEX =
+  /\b(?:united states|virginia|ashburn|boardman|oregon|ohio|california|san jose|santa clara|mountain view|council bluffs|iowa|texas|dallas|new york|seattle|chicago|atlanta|miami|phoenix|germany|frankfurt|falkenstein|nuremberg|france|paris|roubaix|gravelines|netherlands|amsterdam|ireland|dublin|united kingdom|london|finland|helsinki|sweden|stockholm|poland|warsaw|italy|milan|spain|madrid|switzerland|zurich|belgium|brussels|austria|vienna|norway|oslo|denmark|copenhagen|czech|prague|romania|bucharest)\b/i;
+
+const VIETNAM_LOCATION_REGEX =
+  /\b(?:vn|vietnam|việt nam|ho chi minh|hồ chí minh|hanoi|hà nội|ha noi|da nang|đà nẵng|can tho|cần thơ|hai phong|hải phòng|binh duong|bình dương|dong nai|đồng nai)\b/i;
+
+export function isUsOrEuLocation(location?: string | null): boolean {
+  const raw = String(location || '').trim();
+  if (!raw) return false;
+  if (VIETNAM_LOCATION_REGEX.test(raw)) return false;
+
+  const parts = raw
+    .split(/[,•|/]+/)
+    .map((p) => p.trim().toUpperCase())
+    .filter(Boolean);
+  for (const part of parts) {
+    if (US_EU_COUNTRY_CODES.has(part)) return true;
+  }
+
+  return US_EU_LOCATION_REGEX.test(raw);
+}
+
+export function isLinuxDesktopUserAgent(userAgent?: string | null): boolean {
+  const ua = String(userAgent || '');
+  if (!ua) return false;
+  return (
+    /linux/i.test(ua) &&
+    !/android|iphone|ipad|ipod|mac os x|windows nt/i.test(ua)
+  );
+}
+
+export interface BotDetectionResult {
+  isBot: boolean;
+  botReason?: string;
+}
+
+export function detectBotTraffic(params: {
+  userAgent?: string | null;
+  screenSize?: string | null;
+  asn?: string | null;
+  location?: string | null;
+  eventType?: SecurityEventType | string;
+  isWebdriver?: boolean;
+  isHomepageZeroSecBounce?: boolean;
+}): BotDetectionResult {
+  const ua = String(params.userAgent || '');
+  const screen = String(params.screenSize || '').trim().toLowerCase();
+  const rawAsn = String(params.asn || '').trim();
+
+  if (params.eventType === 'BOT_TRAP_TRIGGERED') {
+    return { isBot: true, botReason: 'Dính bẫy Bot ẩn (Honeypot)' };
+  }
+
+  if (params.isWebdriver) {
+    return { isBot: true, botReason: 'Trình duyệt tự động (WebDriver)' };
+  }
+
+  if (CLIENT_BOT_UA_REGEX.test(ua)) {
+    const match = ua.match(CLIENT_BOT_UA_REGEX);
+    return {
+      isBot: true,
+      botReason: `Bot/Crawler UA (${match ? match[0] : 'automated'})`,
+    };
+  }
+
+  // Classic Googlebot / Lighthouse mobile emulation signature: Android + Nexus 5X + 412x732 / MMB29P
+  if (
+    /android/i.test(ua) &&
+    /nexus\s*5x/i.test(ua) &&
+    (screen === '412x732' ||
+      /mmb29p/i.test(ua) ||
+      !screen ||
+      screen === 'unknown')
+  ) {
+    return {
+      isBot: true,
+      botReason: 'Giả lập Googlebot/Lighthouse (Nexus 5X 412x732)',
+    };
+  }
+
+  const asnDigitsMatch =
+    rawAsn.match(/(?:^|\b)as?(\d{4,7})(?:\b|$)/i) ||
+    rawAsn.match(/^(\d{4,7})$/);
+  if (asnDigitsMatch && DATACENTER_ASN_LABELS[asnDigitsMatch[1]]) {
+    return {
+      isBot: true,
+      botReason: `Datacenter ${DATACENTER_ASN_LABELS[asnDigitsMatch[1]]}`,
+    };
+  }
+
+  if (rawAsn && DATACENTER_NAME_REGEX.test(rawAsn)) {
+    return {
+      isBot: true,
+      botReason: `Datacenter/Cloud (${rawAsn.slice(0, 42)})`,
+    };
+  }
+
+  if (
+    params.isHomepageZeroSecBounce &&
+    isLinuxDesktopUserAgent(ua) &&
+    isUsOrEuLocation(params.location)
+  ) {
+    return {
+      isBot: true,
+      botReason: 'US/EU Linux mở trang chủ 0s rồi thoát',
+    };
+  }
+
+  return { isBot: false };
+}
+
+export function isAuditEntryBot(entry: SecurityAuditEntry): boolean {
+  if (entry.isAdminActor || isKnownAdminEmail(entry.userEmail)) return false;
+  if (entry.isBot) return true;
+  return detectBotTraffic({
+    userAgent: entry.userAgent,
+    screenSize: entry.screenSize,
+    asn: entry.asn,
+    location: entry.location,
+    eventType: entry.eventType,
+  }).isBot;
 }
 
 export interface VisitorKnownIdentity {
@@ -964,9 +1158,12 @@ export function buildVisitorProfilesFromLogs(
     let resolvedPhone: string | null = null;
     let resolvedUserId: string | null = null;
     let isAdmin = false;
+    let isBot = false;
+    let botReason: string | undefined = undefined;
     let maxVisitorNum = 1;
     const sessionSet = new Set<string>();
     const ipSet = new Set<string>();
+    const visitedCleanPaths = new Set<string>();
 
     const viewedMap = new Map<
       string,
@@ -996,11 +1193,31 @@ export function buildVisitorProfilesFromLogs(
     for (const e of entries) {
       if (e.ip && e.ip !== 'unknown') ipSet.add(e.ip);
       if (e.sessionId) sessionSet.add(e.sessionId);
+      const cleanEntryPath = String(e.path || '/').split('?')[0] || '/';
+      visitedCleanPaths.add(cleanEntryPath);
       if (e.visitorNumber && e.visitorNumber > maxVisitorNum) {
         maxVisitorNum = e.visitorNumber;
       }
       if (e.isAdminActor || isKnownAdminEmail(e.userEmail)) {
         isAdmin = true;
+      }
+      if (!isBot) {
+        if (e.isBot) {
+          isBot = true;
+          botReason = e.botReason || 'Bot/Crawler tự động';
+        } else {
+          const entryBotCheck = detectBotTraffic({
+            userAgent: e.userAgent,
+            screenSize: e.screenSize,
+            asn: e.asn,
+            location: e.location,
+            eventType: e.eventType,
+          });
+          if (entryBotCheck.isBot) {
+            isBot = true;
+            botReason = entryBotCheck.botReason;
+          }
+        }
       }
       if (
         e.userEmail &&
@@ -1143,13 +1360,49 @@ export function buildVisitorProfilesFromLogs(
     const shortCode = `#${cleanCodeSeed || '0001'}`;
 
     const isIdentified = Boolean(resolvedName || resolvedEmail || resolvedPhone);
+
+    // Detect US/EU Linux visitors who only bounced on homepage for 0s ("Vừa mở trang")
+    const onlyVisitedHomepage =
+      visitedCleanPaths.size > 0 &&
+      Array.from(visitedCleanPaths).every((p) => p === '/' || p === '' || p === '/index');
+    const isHomepageZeroSecBounce =
+      !isAdmin &&
+      !isIdentified &&
+      onlyVisitedHomepage &&
+      estimatedDurationSec <= 5 &&
+      viewedMap.size === 0 &&
+      cartMap.size === 0 &&
+      ordersCreated.length === 0 &&
+      chatMessagesCount === 0 &&
+      !sawCheckoutPage;
+
+    if (!isAdmin && !isBot && isHomepageZeroSecBounce) {
+      const bounceCheck = detectBotTraffic({
+        userAgent: latestEntry.userAgent || firstEntry.userAgent,
+        screenSize: latestEntry.screenSize || firstEntry.screenSize,
+        asn: latestEntry.asn || firstEntry.asn,
+        location: latestEntry.location || firstEntry.location,
+        isHomepageZeroSecBounce: true,
+      });
+      if (bounceCheck.isBot) {
+        isBot = true;
+        botReason = bounceCheck.botReason;
+      }
+    }
+    if (isAdmin) {
+      isBot = false;
+      botReason = undefined;
+    }
+
     const displayName = isAdmin
       ? `👑 Quản trị viên (${resolvedName || resolvedEmail || 'Bạn'})`
-      : resolvedName
-        ? resolvedName
-        : resolvedEmail
-          ? resolvedEmail.split('@')[0]
-          : `Khách ẩn danh ${shortCode}`;
+      : isBot
+        ? `Bot / Crawler ${shortCode}`
+        : resolvedName
+          ? resolvedName
+          : resolvedEmail
+            ? resolvedEmail.split('@')[0]
+            : `Khách ẩn danh ${shortCode}`;
 
     // Determine Funnel Stage
     let stage: VisitorStage = 'browsing';
@@ -1216,6 +1469,8 @@ export function buildVisitorProfilesFromLogs(
       displayName,
       isIdentified,
       isAdmin,
+      isBot,
+      botReason,
       email: resolvedEmail,
       phone: resolvedPhone,
       ip: latestEntry.ip || firstEntry.ip || 'unknown',
@@ -1680,6 +1935,33 @@ export async function recordSecurityAudit(params: {
   }
 
   const telemetry = await resolveClientIpTelemetry();
+  const ua = getClientUserAgent();
+  const screenSize = getDeviceScreenSize();
+  const isWebdriver =
+    typeof navigator !== 'undefined' &&
+    Boolean((navigator as unknown as { webdriver?: boolean }).webdriver);
+
+  const botCheck = isAdminActor
+    ? { isBot: false, botReason: undefined }
+    : detectBotTraffic({
+        userAgent: ua,
+        screenSize,
+        asn: telemetry.asn,
+        location: telemetry.location,
+        eventType: params.eventType,
+        isWebdriver,
+      });
+
+  // Prevent obvious bots/crawlers from flooding passive PAGE_VISIT logs every few seconds
+  if (botCheck.isBot && params.eventType === 'PAGE_VISIT') {
+    const botDedupeKey = `bot_visit_${params.path || getCurrentPath()}`;
+    const prevBotTs = recentEventDedupeMap.get(botDedupeKey) || 0;
+    if (nowMs - prevBotTs < 10 * 60 * 1000) {
+      return null;
+    }
+    recentEventDedupeMap.set(botDedupeKey, nowMs);
+  }
+
   const nowIso = new Date().toISOString();
   const id = `audit_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1698,10 +1980,12 @@ export async function recordSecurityAudit(params: {
     sessionId,
     visitorNumber,
     isAdminActor,
+    isBot: botCheck.isBot || undefined,
+    botReason: botCheck.botReason,
     customerName: resolvedName,
     customerPhone: resolvedPhone,
-    userAgent: getClientUserAgent(),
-    screenSize: getDeviceScreenSize(),
+    userAgent: ua,
+    screenSize,
     language: getClientLanguage(),
     referer: getOrCaptureVisitorTrafficSource(),
     details: {
@@ -1734,6 +2018,8 @@ export async function recordSecurityAudit(params: {
           sessionId: entry.sessionId,
           visitorNumber: entry.visitorNumber,
           isAdminActor: entry.isAdminActor,
+          isBot: entry.isBot,
+          botReason: entry.botReason,
           customerName: entry.customerName,
           customerPhone: entry.customerPhone,
           ip: entry.ip,
@@ -1782,6 +2068,8 @@ function parseAuditRow(row: Record<string, unknown>): SecurityAuditEntry | null 
         isAdminActor: Boolean(
           parsed.isAdminActor || isKnownAdminEmail(parsed.userEmail)
         ),
+        isBot: Boolean(parsed.isBot),
+        botReason: parsed.botReason ? String(parsed.botReason) : undefined,
         customerName: parsed.customerName
           ? String(parsed.customerName)
           : undefined,
