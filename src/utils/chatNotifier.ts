@@ -217,7 +217,16 @@ export function queueServerChatPushToOwner(msg: ChatMessage): void {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return;
   if (!msg || msg.senderRole !== 'customer') return;
 
-  pendingOwnerPushLines.push(msg.text);
+  const imgUrls = Array.isArray(msg.images)
+    ? msg.images.filter((u) => typeof u === 'string' && u.startsWith('http'))
+    : [];
+  const line =
+    imgUrls.length > 0
+      ? `[📷 Khách gửi ${imgUrls.length} ảnh mẫu]${msg.text ? ` ${msg.text}` : ''}\n${imgUrls.join('\n')}`
+      : msg.text;
+  if (!line || !line.trim()) return;
+
+  pendingOwnerPushLines.push(line);
   pendingOwnerPushMeta = {
     conversationId: msg.conversationId,
     customerName: msg.customerName || 'Khách hàng',
@@ -277,7 +286,14 @@ export function queueServerChatPushToOwner(msg: ChatMessage): void {
     const email = msg.customerEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
 
-    pendingCustomerReplyLines.push(msg.text);
+    const imgCount = Array.isArray(msg.images) ? msg.images.length : 0;
+    const line =
+      imgCount > 0
+        ? `[📷 Tiệm gửi ${imgCount} ảnh]${msg.text ? ` ${msg.text}` : ' (Mở khung chat để xem ảnh)'}`
+        : msg.text;
+    if (!line || !line.trim()) return;
+
+    pendingCustomerReplyLines.push(line);
     pendingCustomerReplyMeta = {
     conversationId: msg.conversationId,
     customerName: msg.customerName || 'Bạn',

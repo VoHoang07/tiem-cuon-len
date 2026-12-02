@@ -36,6 +36,7 @@ export interface ChatMessage {
   senderRole: 'customer' | 'admin';
   senderName: string;
   text: string;
+  images?: string[];
   product?: PingedProduct | null;
   voucherProof?: VoucherProofPayload | null;
   issuedVoucher?: IssuedVoucherBubblePayload | null;

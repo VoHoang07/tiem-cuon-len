@@ -10,6 +10,12 @@ import {
     showSystemChatNotification,
 } from '@/utils/chatNotifier';
 import { validateRealCustomerEmail } from '@/utils/contactTrustValidator';
+import {
+    compressChatImageWeb,
+    uploadImageToCloudMedia,
+    validateBase64ImageUpload,
+    validateWebFileUpload,
+} from '@/utils/fileUploadGuard';
 import { formatVND } from '@/utils/formatCurrency';
 import { getCategoryEmoji } from '@/utils/getCategoryEmoji';
 import {
@@ -21,19 +27,24 @@ import {
     rememberVisitorKnownIdentity,
 } from '@/utils/securityGuard';
 import * as Clipboard from 'expo-clipboard';
+import * as ImagePicker from 'expo-image-picker';
 import { usePathname, useRouter } from 'expo-router';
 import {
+    AlertCircle,
     Check,
     CheckCheck,
     Copy,
     ExternalLink,
     Gift,
+    ImagePlus,
     MessageCircle,
+    RotateCcw,
     Search,
     Send,
     Tag,
     Trash2,
     X,
+    ZoomIn,
 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -52,10 +63,33 @@ import {
     View,
 } from 'react-native';
 
+const MAX_CHAT_PENDING_IMAGES = 3;
+const MAX_CHAT_COMPRESSED_BYTES = Math.floor(1.5 * 1024 * 1024);
+
+interface PendingChatImage {
+  id: string;
+  localPreview: string;
+  uploadedUrl?: string;
+  status: 'uploading' | 'ready' | 'error';
+  error?: string;
+}
+
 const CLIENT_QUICK_PROMPTS = [
   'Mẫu này còn sẵn không shop?',
   'Đặt làm theo màu riêng được không?',
+  'Mình có ảnh mẫu ngoài, shop nhận đan không?',
   'Cho mình đặt mua mẫu này nhé!',
+];
+
+const CLIENT_IMAGE_QUICK_PROMPTS = [
+  'Shop xem giúp mình mẫu này làm được không ạ? 🧶',
+  'Mẫu này đan mất bao lâu & giá tầm bao nhiêu shop?',
+  'Mình muốn đặt giống mẫu này nhưng đổi màu len nhé!',
+];
+
+const ADMIN_IMAGE_QUICK_PROMPTS = [
+  'Dạ tiệm gửi bạn ảnh mẫu / bảng màu len tham khảo nhé 🧶',
+  'Mẫu của bạn tiệm đan xong rồi nè, bạn xem ưng chưa nha! 💕',
 ];
 
 const ADMIN_QUICK_REPLIES = [
@@ -77,6 +111,7 @@ export function ShopChatWidget() {
     setPendingProduct,
     sendMessage,
     conversations,
+    myConversationId,
     myMessages,
     activeConversationId,
     setActiveConversationId,
@@ -91,14 +126,21 @@ export function ShopChatWidget() {
     const { user, role } = useAuth();
     const isAdmin = role === 'admin';
 
-    const { width: rawWindowWidth } = useWindowDimensions();
+    const { width: rawWindowWidth, height: rawWindowHeight } = useWindowDimensions();
     const windowWidth =
     rawWindowWidth > 0
       ? rawWindowWidth
       : typeof window !== 'undefined' && window.innerWidth > 0
       ? window.innerWidth
       : 1024;
+    const windowHeight =
+    rawWindowHeight > 0
+      ? rawWindowHeight
+      : typeof window !== 'undefined' && window.innerHeight > 0
+      ? window.innerHeight
+      : 780;
     const isMobile = windowWidth < 640;
+    const mobileChatHeight = Math.min(520, Math.max(440, windowHeight - 105));
 
     const [inputText, setInputText] = useState('');
     const [showProductPicker, setShowProductPicker] = useState(false);
@@ -116,6 +158,13 @@ export function ShopChatWidget() {
       null
     );
     const [zoomedProofUri, setZoomedProofUri] = useState<string | null>(null);
+    const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
+    const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+    const pendingImagesRef = useRef<PendingChatImage[]>([]);
+
+    useEffect(() => {
+      pendingImagesRef.current = pendingImages;
+    }, [pendingImages]);
 
     useEffect(() => {
       if (isOpen) {
@@ -243,13 +292,21 @@ export function ShopChatWidget() {
     );
   }, [displayedMessages]);
 
-  // Show quick suggestion chips when starting out, when a product is pinged, or when Admin replies to Express inquiry
+  // Show quick suggestion chips when starting out, when a product/image is attached, or when Admin replies to Express inquiry
   const showQuickChips = useMemo(() => {
     if (showProductPicker) return false;
+    if (pendingImages.length > 0) return true;
     if (pendingProduct) return true;
     if (isAdmin && hasExpressInquiry) return true;
     return displayedMessages.length <= 2;
-  }, [showProductPicker, pendingProduct, isAdmin, hasExpressInquiry, displayedMessages.length]);
+  }, [
+    showProductPicker,
+    pendingImages.length,
+    pendingProduct,
+    isAdmin,
+    hasExpressInquiry,
+    displayedMessages.length,
+  ]);
 
   const approvedProofKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -261,6 +318,130 @@ export function ShopChatWidget() {
     return keys;
   }, [displayedMessages]);
 
+  const uploadConvId = isAdmin
+    ? activeAdminConversation?.conversationId || 'admin_chat'
+    : myConversationId;
+
+  const uploadSinglePendingImage = useCallback(
+    async (itemId: string, dataUri: string, convId: string) => {
+      const res = await uploadImageToCloudMedia(dataUri, 'chat_image', {
+        conversationId: convId,
+      });
+      if (res.success && res.url) {
+        setPendingImages((prev) =>
+          prev.map((img) =>
+            img.id === itemId
+              ? { ...img, status: 'ready', uploadedUrl: res.url, error: undefined }
+              : img
+          )
+        );
+      } else {
+        const errMsg =
+          res.error || 'Chưa tải được ảnh lên. Chạm vào ảnh lỗi để thử lại nhé!';
+        setPendingImages((prev) =>
+          prev.map((img) =>
+            img.id === itemId
+              ? { ...img, status: 'error', error: errMsg }
+              : img
+          )
+        );
+        setImageUploadError(errMsg);
+      }
+    },
+    []
+  );
+
+  const processWebChatImageFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (files.length === 0) return;
+
+      const remaining = MAX_CHAT_PENDING_IMAGES - pendingImagesRef.current.length;
+      if (remaining <= 0) {
+        setImageUploadError(
+          `Mỗi tin nhắn đính kèm tối đa ${MAX_CHAT_PENDING_IMAGES} ảnh mẫu nhé!`
+        );
+        return;
+      }
+
+      setImageUploadError(null);
+      setShowProductPicker(false);
+
+      const batch = files.slice(0, remaining);
+      if (files.length > remaining) {
+        setImageUploadError(
+          `Chỉ nhận tối đa ${MAX_CHAT_PENDING_IMAGES} ảnh mỗi lần gửi (đã chọn ${batch.length} ảnh đầu tiên).`
+        );
+      }
+
+      for (const file of batch) {
+        const magicCheck = await validateWebFileUpload(file);
+        if (!magicCheck.valid) {
+          setImageUploadError(
+            magicCheck.error || 'Tệp chọn không phải ảnh hợp lệ (JPEG/PNG/WebP).'
+          );
+          continue;
+        }
+        try {
+          const compressed = await compressChatImageWeb(file, 1280);
+          const b64Check = validateBase64ImageUpload(
+            compressed,
+            MAX_CHAT_COMPRESSED_BYTES
+          );
+          if (!b64Check.valid) {
+            setImageUploadError(
+              b64Check.error ||
+                'Ảnh vẫn vượt quá giới hạn 1.5MB sau khi nén. Bạn thử chọn ảnh khác nhé!'
+            );
+            continue;
+          }
+          const itemId = `cimg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const nextItem: PendingChatImage = {
+            id: itemId,
+            localPreview: compressed,
+            status: 'uploading',
+          };
+          setPendingImages((prev) =>
+            prev.length < MAX_CHAT_PENDING_IMAGES ? [...prev, nextItem] : prev
+          );
+          void uploadSinglePendingImage(itemId, compressed, uploadConvId);
+        } catch {
+          setImageUploadError(
+            'Không thể xử lý ảnh vừa chọn. Bạn thử chọn lại ảnh khác nhé!'
+          );
+        }
+      }
+    },
+    [uploadConvId, uploadSinglePendingImage]
+  );
+
+  // Support Ctrl+V / Cmd+V pasting screenshots or reference photos directly when chat is open on Desktop Web
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !isOpen) {
+      return undefined;
+    }
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      const imageFiles: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void processWebChatImageFiles(imageFiles);
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => {
+      window.removeEventListener('paste', handlePaste);
+    };
+  }, [isOpen, processWebChatImageFiles]);
+
   // Auto-scroll to bottom when messages change or chat opens
   useEffect(() => {
     if (isOpen) {
@@ -269,7 +450,13 @@ export function ShopChatWidget() {
       }, 100);
       return () => clearTimeout(timer);
     }
-  }, [isOpen, displayedMessages.length, pendingProduct, activeAdminConversation?.conversationId]);
+  }, [
+    isOpen,
+    displayedMessages.length,
+    pendingProduct,
+    pendingImages.length,
+    activeAdminConversation?.conversationId,
+  ]);
 
   // Hide widget on login/register and any /admin/* routes, and hide floating launcher on checkout/payment/cart/admin screens when closed
   const normalizedRoute = pathname.replace(/^\//, '');
@@ -309,19 +496,122 @@ export function ShopChatWidget() {
     return null;
   }
 
+  const readyImageUrls = pendingImages
+    .filter((img) => img.status === 'ready' && Boolean(img.uploadedUrl))
+    .map((img) => img.uploadedUrl as string);
+  const hasUploadingImages = pendingImages.some((img) => img.status === 'uploading');
+  const hasErrorImages = pendingImages.some((img) => img.status === 'error');
+  const canSendMessage =
+    !hasUploadingImages &&
+    (Boolean(inputText.trim()) ||
+      Boolean(pendingProduct) ||
+      readyImageUrls.length > 0);
+
+  const handlePickChatImages = async () => {
+    const remaining = MAX_CHAT_PENDING_IMAGES - pendingImages.length;
+    if (remaining <= 0) {
+      setImageUploadError(
+        `Mỗi tin nhắn đính kèm tối đa ${MAX_CHAT_PENDING_IMAGES} ảnh mẫu nhé!`
+      );
+      return;
+    }
+    setImageUploadError(null);
+    setShowProductPicker(false);
+
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.multiple = true;
+      input.onchange = () => {
+        if (input.files && input.files.length > 0) {
+          void processWebChatImageFiles(input.files);
+        }
+      };
+      input.click();
+      return;
+    }
+
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        selectionLimit: remaining,
+        quality: 0.78,
+        base64: true,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      for (const asset of res.assets.slice(0, remaining)) {
+        if (!asset.base64) continue;
+        const mime = asset.mimeType || 'image/jpeg';
+        const dataUri = `data:${mime};base64,${asset.base64}`;
+        const check = validateBase64ImageUpload(
+          dataUri,
+          MAX_CHAT_COMPRESSED_BYTES
+        );
+        if (!check.valid) {
+          setImageUploadError(check.error || 'Ảnh không hợp lệ hoặc quá dung lượng.');
+          continue;
+        }
+        const itemId = `cimg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        setPendingImages((prev) =>
+          prev.length < MAX_CHAT_PENDING_IMAGES
+            ? [...prev, { id: itemId, localPreview: dataUri, status: 'uploading' }]
+            : prev
+        );
+        void uploadSinglePendingImage(itemId, dataUri, uploadConvId);
+      }
+    } catch {
+      setImageUploadError('Không thể mở thư viện ảnh trên thiết bị.');
+    }
+  };
+
+  const handleRemovePendingImage = (id: string) => {
+    setPendingImages((prev) => {
+      const next = prev.filter((img) => img.id !== id);
+      if (!next.some((img) => img.status === 'error')) {
+        setImageUploadError(null);
+      }
+      return next;
+    });
+  };
+
+  const handleRetryPendingImage = (item: PendingChatImage) => {
+    setImageUploadError(null);
+    setPendingImages((prev) =>
+      prev.map((img) =>
+        img.id === item.id ? { ...img, status: 'uploading', error: undefined } : img
+      )
+    );
+    void uploadSinglePendingImage(item.id, item.localPreview, uploadConvId);
+  };
+
   const handleSend = () => {
-    if (!inputText.trim() && !pendingProduct) return;
+    if (hasUploadingImages) return;
+    if (!inputText.trim() && !pendingProduct && readyImageUrls.length === 0) {
+      if (hasErrorImages) {
+        setImageUploadError(
+          'Có ảnh chưa tải lên được — bạn chạm vào ảnh viền đỏ để thử lại hoặc bấm X để bỏ nhé!'
+        );
+      }
+      return;
+    }
     if (!isAdmin) {
       void recordSecurityAudit({
         eventType: 'CHAT_MESSAGE_SENT',
         severity: 'INFO',
-        method: 'SEND_CHAT',
+        method: readyImageUrls.length > 0 ? 'SEND_CHAT_IMAGE' : 'SEND_CHAT',
         userEmail: customerNotifyEmail || user?.email,
         userId: user?.id,
         customerName: user?.name,
         isAdminActor: false,
         details: {
-          preview: inputText.trim().slice(0, 70),
+          preview:
+            inputText.trim().slice(0, 70) ||
+            (readyImageUrls.length > 0
+              ? `[Gửi ${readyImageUrls.length} ảnh mẫu]`
+              : ''),
+          imageCount: readyImageUrls.length || undefined,
           productName: pendingProduct?.name || undefined,
           customerEmail: customerNotifyEmail || user?.email || undefined,
         },
@@ -330,24 +620,33 @@ export function ShopChatWidget() {
     sendMessage(
       inputText,
       pendingProduct,
-      isAdmin ? activeAdminConversation?.conversationId : undefined
+      isAdmin ? activeAdminConversation?.conversationId : undefined,
+      readyImageUrls.length > 0 ? { images: readyImageUrls } : undefined
     );
     setInputText('');
+    setPendingImages([]);
+    setImageUploadError(null);
     setShowProductPicker(false);
   };
 
   const handleQuickPrompt = (promptText: string) => {
+    // If images are still uploading, fill input text instead of dropping the uploading images
+    if (hasUploadingImages) {
+      setInputText(promptText);
+      return;
+    }
     if (!isAdmin) {
       void recordSecurityAudit({
         eventType: 'CHAT_MESSAGE_SENT',
         severity: 'INFO',
-        method: 'QUICK_CHAT',
+        method: readyImageUrls.length > 0 ? 'QUICK_CHAT_IMAGE' : 'QUICK_CHAT',
         userEmail: customerNotifyEmail || user?.email,
         userId: user?.id,
         customerName: user?.name,
         isAdminActor: false,
         details: {
           preview: promptText.slice(0, 70),
+          imageCount: readyImageUrls.length || undefined,
           productName: pendingProduct?.name || undefined,
           customerEmail: customerNotifyEmail || user?.email || undefined,
         },
@@ -356,8 +655,11 @@ export function ShopChatWidget() {
     sendMessage(
       promptText,
       pendingProduct,
-      isAdmin ? activeAdminConversation?.conversationId : undefined
+      isAdmin ? activeAdminConversation?.conversationId : undefined,
+      readyImageUrls.length > 0 ? { images: readyImageUrls } : undefined
     );
+    setPendingImages([]);
+    setImageUploadError(null);
     setShowProductPicker(false);
   };
 
@@ -470,6 +772,17 @@ export function ShopChatWidget() {
   };
 
   const pendingThumb = resolveProductImage(pendingProduct);
+  const bubbleMediaWidth = isMobile
+    ? Math.min(Math.max(windowWidth - 130, 180), 228)
+    : 238;
+  const activeQuickPrompts =
+    pendingImages.length > 0
+      ? isAdmin
+        ? ADMIN_IMAGE_QUICK_PROMPTS
+        : CLIENT_IMAGE_QUICK_PROMPTS
+      : isAdmin
+        ? ADMIN_QUICK_REPLIES
+        : CLIENT_QUICK_PROMPTS;
 
   return (
     <View
@@ -487,7 +800,9 @@ export function ShopChatWidget() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={[
             styles.chatWindow,
-            isMobile ? styles.chatWindowMobile : styles.chatWindowDesktop,
+            isMobile
+              ? [styles.chatWindowMobile, { height: mobileChatHeight }]
+              : styles.chatWindowDesktop,
           ]}>
           {/* Clean Header */}
           <View style={styles.header}>
@@ -1100,13 +1415,152 @@ export function ShopChatWidget() {
                         </View>
                       )}
 
-                      <Text
-                        style={[
-                          styles.messageText,
-                          isMine ? styles.messageTextMine : styles.messageTextOther,
-                        ]}>
-                        {msg.text}
-                      </Text>
+                      {/* Attached Reference / Sample Photos inside Bubble */}
+                      {Array.isArray(msg.images) && msg.images.length > 0 && (
+                        <View
+                          style={[
+                            styles.chatImagesWrap,
+                            { width: bubbleMediaWidth },
+                          ]}>
+                          {msg.images.length === 1 ? (
+                            <TouchableOpacity
+                              onPress={() => setZoomedProofUri(msg.images![0])}
+                              activeOpacity={0.88}
+                              style={[
+                                styles.chatSingleImgFrame,
+                                { height: isMobile ? 166 : 182 },
+                              ]}>
+                              {Platform.OS === 'web' ? (
+                                React.createElement('img', {
+                                  src: msg.images[0],
+                                  alt: 'Ảnh mẫu đính kèm',
+                                  loading: 'lazy',
+                                  style: {
+                                    width: '100%',
+                                    height: '100%',
+                                    objectFit: 'cover',
+                                    display: 'block',
+                                  },
+                                })
+                              ) : (
+                                <Image
+                                  source={{ uri: msg.images[0] }}
+                                  style={{ width: '100%', height: '100%' }}
+                                  resizeMode="cover"
+                                />
+                              )}
+                              <View style={styles.chatImgZoomBadge}>
+                                <ZoomIn size={11} color="#FFFDF9" />
+                                <Text style={styles.chatImgZoomBadgeText}>
+                                  Xem rõ
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          ) : msg.images.length === 2 ? (
+                            <View style={styles.chatImgRow}>
+                              {msg.images.map((imgUrl, idx) => (
+                                <TouchableOpacity
+                                  key={`${msg.id}_img_${idx}`}
+                                  onPress={() => setZoomedProofUri(imgUrl)}
+                                  activeOpacity={0.88}
+                                  style={styles.chatGridImgHalf}>
+                                  {Platform.OS === 'web' ? (
+                                    React.createElement('img', {
+                                      src: imgUrl,
+                                      alt: `Ảnh mẫu ${idx + 1}`,
+                                      loading: 'lazy',
+                                      style: {
+                                        width: '100%',
+                                        height: '100%',
+                                        objectFit: 'cover',
+                                        display: 'block',
+                                      },
+                                    })
+                                  ) : (
+                                    <Image
+                                      source={{ uri: imgUrl }}
+                                      style={{ width: '100%', height: '100%' }}
+                                      resizeMode="cover"
+                                    />
+                                  )}
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          ) : (
+                            <View style={{ gap: 5 }}>
+                              <TouchableOpacity
+                                onPress={() => setZoomedProofUri(msg.images![0])}
+                                activeOpacity={0.88}
+                                style={[
+                                  styles.chatSingleImgFrame,
+                                  { height: 124 },
+                                ]}>
+                                {Platform.OS === 'web' ? (
+                                  React.createElement('img', {
+                                    src: msg.images[0],
+                                    alt: 'Ảnh mẫu 1',
+                                    loading: 'lazy',
+                                    style: {
+                                      width: '100%',
+                                      height: '100%',
+                                      objectFit: 'cover',
+                                      display: 'block',
+                                    },
+                                  })
+                                ) : (
+                                  <Image
+                                    source={{ uri: msg.images[0] }}
+                                    style={{ width: '100%', height: '100%' }}
+                                    resizeMode="cover"
+                                  />
+                                )}
+                              </TouchableOpacity>
+                              <View style={styles.chatImgRow}>
+                                {msg.images.slice(1, 3).map((imgUrl, idx) => (
+                                  <TouchableOpacity
+                                    key={`${msg.id}_img_b_${idx}`}
+                                    onPress={() => setZoomedProofUri(imgUrl)}
+                                    activeOpacity={0.88}
+                                    style={[
+                                      styles.chatGridImgHalf,
+                                      { height: 92 },
+                                    ]}>
+                                    {Platform.OS === 'web' ? (
+                                      React.createElement('img', {
+                                        src: imgUrl,
+                                        alt: `Ảnh mẫu ${idx + 2}`,
+                                        loading: 'lazy',
+                                        style: {
+                                          width: '100%',
+                                          height: '100%',
+                                          objectFit: 'cover',
+                                          display: 'block',
+                                        },
+                                      })
+                                    ) : (
+                                      <Image
+                                        source={{ uri: imgUrl }}
+                                        style={{ width: '100%', height: '100%' }}
+                                        resizeMode="cover"
+                                      />
+                                    )}
+                                  </TouchableOpacity>
+                                ))}
+                              </View>
+                            </View>
+                          )}
+                        </View>
+                      )}
+
+                      {Boolean(msg.text && msg.text.trim()) && (
+                        <Text
+                          style={[
+                            styles.messageText,
+                            isMine ? styles.messageTextMine : styles.messageTextOther,
+                          ]}>
+                          {msg.text}
+                        </Text>
+                      )}
 
                       <View style={styles.msgFooter}>
                         <Text
@@ -1253,6 +1707,127 @@ export function ShopChatWidget() {
             </View>
           )}
 
+          {/* Image Upload Error Notice */}
+          {imageUploadError && (
+            <View style={styles.imageErrorBar}>
+              <AlertCircle size={13} color="#B91C1C" />
+              <Text style={styles.imageErrorText} numberOfLines={2}>
+                {imageUploadError}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setImageUploadError(null)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                <X size={13} color="#991B1B" />
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* Pending Attached Reference Images Strip (Loading / Ready / Retry) */}
+          {pendingImages.length > 0 && (
+            <View style={styles.pendingImagesBar}>
+              <View style={styles.pendingImagesHeader}>
+                <Text style={styles.pendingImagesTitle} numberOfLines={1}>
+                  {hasUploadingImages
+                    ? '⏳ Đang tải ảnh mẫu lên...'
+                    : hasErrorImages
+                      ? '⚠️ Chạm ảnh viền đỏ để thử tải lại'
+                      : `📷 Sẵn sàng gửi ${readyImageUrls.length}/${MAX_CHAT_PENDING_IMAGES} ảnh mẫu`}
+                </Text>
+                <TouchableOpacity
+                  style={[
+                    styles.pendingSendNowBtn,
+                    (hasUploadingImages || readyImageUrls.length === 0) &&
+                      styles.sendBtnDisabled,
+                  ]}
+                  onPress={handleSend}
+                  disabled={hasUploadingImages || readyImageUrls.length === 0}
+                  activeOpacity={0.8}>
+                  <Text style={styles.pendingSendNowText}>Gửi ảnh</Text>
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.pendingImagesRow}
+                keyboardShouldPersistTaps="handled">
+                {pendingImages.map((item) => (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.pendingImgTile,
+                      item.status === 'error' && styles.pendingImgTileError,
+                    ]}>
+                    <TouchableOpacity
+                      style={styles.pendingImgInner}
+                      activeOpacity={0.85}
+                      onPress={() => {
+                        if (item.status === 'error') {
+                          handleRetryPendingImage(item);
+                        } else {
+                          setZoomedProofUri(item.uploadedUrl || item.localPreview);
+                        }
+                      }}>
+                      {Platform.OS === 'web' ? (
+                        React.createElement('img', {
+                          src: item.localPreview,
+                          alt: 'Xem trước ảnh mẫu',
+                          style: {
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                            display: 'block',
+                          },
+                        })
+                      ) : (
+                        <Image
+                          source={{ uri: item.localPreview }}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                      )}
+
+                      {item.status === 'uploading' && (
+                        <View style={styles.pendingImgOverlay}>
+                          <ActivityIndicator size="small" color="#FFFDF9" />
+                        </View>
+                      )}
+
+                      {item.status === 'error' && (
+                        <View style={styles.pendingImgErrorOverlay}>
+                          <RotateCcw size={15} color="#FFFDF9" />
+                        </View>
+                      )}
+
+                      {item.status === 'ready' && (
+                        <View style={styles.pendingImgReadyBadge}>
+                          <Check size={9} color="#FFFFFF" strokeWidth={3} />
+                        </View>
+                      )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.pendingImgRemoveBtn}
+                      onPress={() => handleRemovePendingImage(item.id)}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                      <X size={10} color="#FFFDF9" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+
+                {pendingImages.length < MAX_CHAT_PENDING_IMAGES && (
+                  <TouchableOpacity
+                    style={styles.pendingImgAddTile}
+                    onPress={() => void handlePickChatImages()}
+                    activeOpacity={0.8}>
+                    <ImagePlus size={16} color="#5C4332" />
+                    <Text style={styles.pendingImgAddText}>Thêm</Text>
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
+            </View>
+          )}
+
           {/* Compact Single-Line Quick Prompts (Fixed 36px wrapper so it NEVER expands) */}
           {showQuickChips && (
             <View style={styles.quickBarWrapper}>
@@ -1261,17 +1836,15 @@ export function ShopChatWidget() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.quickBarContent}
                 keyboardShouldPersistTaps="handled">
-                {(isAdmin ? ADMIN_QUICK_REPLIES : CLIENT_QUICK_PROMPTS).map(
-                  (prompt) => (
-                    <TouchableOpacity
-                      key={prompt}
-                      style={styles.quickChip}
-                      onPress={() => handleQuickPrompt(prompt)}
-                      activeOpacity={0.75}>
-                      <Text style={styles.quickChipText}>{prompt}</Text>
-                    </TouchableOpacity>
-                  )
-                )}
+                {activeQuickPrompts.map((prompt) => (
+                  <TouchableOpacity
+                    key={prompt}
+                    style={styles.quickChip}
+                    onPress={() => handleQuickPrompt(prompt)}
+                    activeOpacity={0.75}>
+                    <Text style={styles.quickChipText}>{prompt}</Text>
+                  </TouchableOpacity>
+                ))}
               </ScrollView>
             </View>
           )}
@@ -1293,18 +1866,41 @@ export function ShopChatWidget() {
             <TouchableOpacity
               style={[
                 styles.pingBtn,
+                isMobile && styles.pingBtnMobile,
                 (showProductPicker || pendingProduct) && styles.pingBtnActive,
               ]}
               onPress={() => setShowProductPicker((v) => !v)}
               activeOpacity={0.8}>
-              <Tag size={14} color="#3D2B1F" />
+              <Tag size={13} color="#3D2B1F" />
               <Text style={styles.pingBtnText}>+ SP</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.photoBtn,
+                pendingImages.length > 0 && styles.photoBtnActive,
+              ]}
+              onPress={() => void handlePickChatImages()}
+              activeOpacity={0.8}
+              accessibilityLabel="Gửi ảnh mẫu">
+              <ImagePlus size={17} color="#3D2B1F" />
+              {pendingImages.length > 0 && (
+                <View style={styles.photoCountBadge}>
+                  <Text style={styles.photoCountBadgeText}>
+                    {pendingImages.length}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
 
             <TextInput
               style={styles.textInput}
               placeholder={
-                isAdmin ? 'Trả lời khách hàng...' : 'Nhắn tin cho tiệm...'
+                pendingImages.length > 0
+                  ? 'Ghi chú màu/size mẫu này...'
+                  : isAdmin
+                    ? 'Trả lời hoặc gửi ảnh...'
+                    : 'Nhắn tin hoặc gửi ảnh mẫu...'
               }
               placeholderTextColor={COLORS.lightText}
               value={inputText}
@@ -1316,12 +1912,16 @@ export function ShopChatWidget() {
             <TouchableOpacity
               style={[
                 styles.sendBtn,
-                !inputText.trim() && !pendingProduct && styles.sendBtnDisabled,
+                !canSendMessage && styles.sendBtnDisabled,
               ]}
               onPress={handleSend}
-              disabled={!inputText.trim() && !pendingProduct}
+              disabled={!canSendMessage}
               activeOpacity={0.8}>
-              <Send size={15} color="#FAF5EE" />
+              {hasUploadingImages ? (
+                <ActivityIndicator size="small" color="#FAF5EE" />
+              ) : (
+                <Send size={15} color="#FAF5EE" />
+              )}
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
@@ -1363,7 +1963,7 @@ export function ShopChatWidget() {
           </TouchableOpacity>
           )}
 
-          {/* Fullscreen Zoom Modal when clicking a Proof Screenshot */}
+          {/* Fullscreen Zoom Modal when clicking a Chat Image or Proof Screenshot */}
           {zoomedProofUri && (
           <TouchableOpacity
           activeOpacity={1}
@@ -1374,19 +1974,35 @@ export function ShopChatWidget() {
             left: 0,
             right: 0,
             bottom: 0,
-            backgroundColor: 'rgba(0,0,0,0.84)',
+            backgroundColor: 'rgba(0,0,0,0.88)',
             zIndex: 9999,
             alignItems: 'center',
             justifyContent: 'center',
             padding: 18,
           }}>
+          <TouchableOpacity
+            onPress={() => setZoomedProofUri(null)}
+            activeOpacity={0.85}
+            style={{
+              position: 'absolute',
+              top: 18,
+              right: 18,
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              backgroundColor: 'rgba(255,255,255,0.2)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <X size={20} color="#FFFDF9" />
+          </TouchableOpacity>
           {Platform.OS === 'web' ? (
             React.createElement('img', {
               src: zoomedProofUri,
-              alt: 'Ảnh minh chứng phóng to',
+              alt: 'Ảnh đính kèm phóng to',
               style: {
                 maxWidth: '92vw',
-                maxHeight: '85vh',
+                maxHeight: '78vh',
                 objectFit: 'contain',
                 borderRadius: 14,
               },
@@ -1394,19 +2010,61 @@ export function ShopChatWidget() {
           ) : (
             <Image
               source={{ uri: zoomedProofUri }}
-              style={{ width: '100%', height: '80%' }}
+              style={{ width: '100%', height: '76%' }}
               resizeMode="contain"
             />
           )}
-          <Text
+          <View
             style={{
-              marginTop: 10,
-              color: '#FFFDF9',
-              fontSize: 13,
-              fontWeight: '700',
+              flexDirection: 'row',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              justifyContent: 'center',
+              gap: 10,
+              marginTop: 12,
             }}>
-            Chạm bất kỳ đâu để đóng ảnh
-          </Text>
+            {zoomedProofUri.startsWith('http') && (
+              <TouchableOpacity
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                    window.open(zoomedProofUri, '_blank', 'noopener,noreferrer');
+                  } else {
+                    void Linking.openURL(zoomedProofUri);
+                  }
+                }}
+                activeOpacity={0.85}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  backgroundColor: 'rgba(255,253,249,0.18)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(255,253,249,0.4)',
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                }}>
+                <ExternalLink size={13} color="#FFFDF9" />
+                <Text
+                  style={{
+                    color: '#FFFDF9',
+                    fontSize: 12.5,
+                    fontWeight: '800',
+                  }}>
+                  Mở ảnh gốc HD
+                </Text>
+              </TouchableOpacity>
+            )}
+            <Text
+              style={{
+                color: 'rgba(255,253,249,0.85)',
+                fontSize: 12.5,
+                fontWeight: '700',
+              }}>
+              Chạm nền tối để đóng
+            </Text>
+          </View>
           </TouchableOpacity>
           )}
           </View>
@@ -1508,8 +2166,8 @@ const styles = StyleSheet.create({
     ...SHADOWS.large,
   },
   chatWindowDesktop: {
-    width: 375,
-    height: 500,
+    width: 380,
+    height: 520,
   },
   chatWindowMobile: {
     width: '100%',
@@ -1987,8 +2645,8 @@ const styles = StyleSheet.create({
     flexGrow: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 10,
+    gap: 6,
+    paddingHorizontal: 9,
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E5D5C3',
@@ -1996,44 +2654,258 @@ const styles = StyleSheet.create({
   pingBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    height: 40,
-    paddingHorizontal: 10,
-    borderRadius: 20,
+    gap: 3,
+    height: 38,
+    paddingHorizontal: 9,
+    borderRadius: 19,
     backgroundColor: '#F3ECE2',
     borderWidth: 1,
     borderColor: '#D8C3AD',
+  },
+  pingBtnMobile: {
+    paddingHorizontal: 7,
   },
   pingBtnActive: {
     backgroundColor: '#D8C3AD',
     borderColor: '#B59A7E',
   },
   pingBtnText: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontWeight: '800',
     color: '#3D2B1F',
   },
+  photoBtn: {
+    position: 'relative',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#F3ECE2',
+    borderWidth: 1,
+    borderColor: '#D8C3AD',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoBtnActive: {
+    backgroundColor: '#D8C3AD',
+    borderColor: '#B59A7E',
+  },
+  photoCountBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    paddingHorizontal: 3,
+    backgroundColor: '#3D2B1F',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  photoCountBadgeText: {
+    color: '#FAF5EE',
+    fontSize: 9,
+    fontWeight: '900',
+  },
   textInput: {
     flex: 1,
-    height: 40,
+    minWidth: 0,
+    height: 38,
     backgroundColor: '#FAF5EE',
-    borderRadius: 20,
-    paddingHorizontal: 13,
+    borderRadius: 19,
+    paddingHorizontal: 12,
     fontSize: 16,
     color: '#2C1E14',
     borderWidth: 1,
     borderColor: '#E2D2C0',
   },
   sendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: '#3D2B1F',
     alignItems: 'center',
     justifyContent: 'center',
   },
   sendBtnDisabled: {
     opacity: 0.4,
+  },
+  /* Chat Bubble Image Attachments */
+  chatImagesWrap: {
+    marginBottom: 5,
+    gap: 5,
+  },
+  chatSingleImgFrame: {
+    position: 'relative',
+    width: '100%',
+    borderRadius: 11,
+    overflow: 'hidden',
+    backgroundColor: '#EFE6DA',
+    borderWidth: 1,
+    borderColor: 'rgba(216,195,173,0.55)',
+  },
+  chatImgRow: {
+    flexDirection: 'row',
+    gap: 5,
+    width: '100%',
+  },
+  chatGridImgHalf: {
+    flex: 1,
+    height: 118,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#EFE6DA',
+    borderWidth: 1,
+    borderColor: 'rgba(216,195,173,0.55)',
+  },
+  chatImgZoomBadge: {
+    position: 'absolute',
+    right: 6,
+    bottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(44,30,20,0.68)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  chatImgZoomBadgeText: {
+    color: '#FFFDF9',
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  /* Pending Images Strip & Error Notice */
+  imageErrorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: '#FEF2F2',
+    borderTopWidth: 1,
+    borderTopColor: '#FECACA',
+    flexShrink: 0,
+  },
+  imageErrorText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#991B1B',
+  },
+  pendingImagesBar: {
+    flexShrink: 0,
+    flexGrow: 0,
+    backgroundColor: '#EFE5D8',
+    borderTopWidth: 1,
+    borderTopColor: '#D8C3AD',
+    paddingHorizontal: 10,
+    paddingTop: 6,
+    paddingBottom: 7,
+    gap: 6,
+  },
+  pendingImagesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  pendingImagesTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#3D2B1F',
+  },
+  pendingImagesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 4,
+    paddingRight: 4,
+  },
+  pendingImgTile: {
+    position: 'relative',
+    width: 54,
+    height: 54,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#C9B29B',
+    backgroundColor: '#FAF5EE',
+  },
+  pendingImgTileError: {
+    borderColor: '#DC2626',
+  },
+  pendingImgInner: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 8.5,
+    overflow: 'hidden',
+  },
+  pendingImgOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(44,30,20,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingImgErrorOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(185,28,28,0.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingImgReadyBadge: {
+    position: 'absolute',
+    right: 3,
+    bottom: 3,
+    width: 15,
+    height: 15,
+    borderRadius: 7.5,
+    backgroundColor: '#16A34A',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+  },
+  pendingImgRemoveBtn: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#3D2B1F',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#EFE5D8',
+  },
+  pendingImgAddTile: {
+    width: 54,
+    height: 54,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#B59A7E',
+    backgroundColor: '#FAF5EE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  pendingImgAddText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#5C4332',
   },
   checkoutReturnBar: {
     backgroundColor: '#059669',

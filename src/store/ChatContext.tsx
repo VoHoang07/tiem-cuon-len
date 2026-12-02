@@ -123,25 +123,50 @@ function loadLocalMessages(): ChatMessage[] {
 function saveLocalMessages(items: ChatMessage[]) {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      // Strip large proofImage base64 strings from localStorage so 5MB quota is never exceeded;
-      // Supabase row retains the compressed screenshot (~60KB) for Admin & Customer session sync.
+      // Strip any raw base64 data URI from localStorage so 5MB quota is never exceeded;
+      // Clean Cloudflare R2 URLs (~75 bytes) are preserved for instant cross-tab / reload display.
       const compact = items.slice(-150).map((m) => {
-        if (m.voucherProof?.proofImage?.startsWith('data:image/')) {
-          return {
-            ...m,
+        let next = m;
+        if (next.voucherProof?.proofImage?.startsWith('data:image/')) {
+          next = {
+            ...next,
             voucherProof: {
-              ...m.voucherProof,
+              ...next.voucherProof,
               proofImage: '',
             },
           };
         }
-        return m;
+        if (Array.isArray(next.images) && next.images.some((u) => u.startsWith('data:image/'))) {
+          const cleanImgs = sanitizeChatImagesForDb(next.images);
+          next = {
+            ...next,
+            images: cleanImgs.length > 0 ? cleanImgs : undefined,
+          };
+        }
+        return next;
       });
       window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(compact));
     }
   } catch {
     // ignore quota errors
   }
+}
+
+function sanitizeChatImagesForDb(images?: string[] | null): string[] {
+  if (!Array.isArray(images)) return [];
+  return images
+    .filter((u): u is string => {
+      if (typeof u !== 'string') return false;
+      const t = u.trim();
+      if (!t || t.startsWith('data:image/')) return false;
+      return (
+        t.startsWith('https://') ||
+        t.startsWith('http://') ||
+        t.startsWith('/catalog-media/')
+      );
+    })
+    .map((u) => u.trim())
+    .slice(0, 3);
 }
 
 function rowToChatMessage(row: any): ChatMessage | null {
@@ -152,6 +177,7 @@ function rowToChatMessage(row: any): ChatMessage | null {
         ? JSON.parse(row.detailAddress)
         : row.detailAddress || {};
     const [readAdminStr, readCustStr] = String(row.ward || '0|0').split('|');
+    const cleanImages = sanitizeChatImagesForDb(payload.images);
     return {
       id: String(row.id),
       conversationId: String(row.city || 'default_conv'),
@@ -160,6 +186,7 @@ function rowToChatMessage(row: any): ChatMessage | null {
       customerEmail: payload.customerEmail || undefined,
       senderName: String(payload.senderName || 'Khách hàng'),
       text: String(payload.text || ''),
+      images: cleanImages.length > 0 ? cleanImages : undefined,
       product: payload.product || null,
       voucherProof: payload.voucherProof || null,
       issuedVoucher: payload.issuedVoucher || null,
@@ -187,6 +214,7 @@ function sanitizeVoucherProofForDb(
 }
 
 function chatMessageToRow(msg: ChatMessage) {
+  const cleanImages = sanitizeChatImagesForDb(msg.images);
   return {
     id: msg.id,
     userId: CHAT_HOLDER_USER_ID,
@@ -200,6 +228,7 @@ function chatMessageToRow(msg: ChatMessage) {
       customerEmail: msg.customerEmail,
       senderName: msg.senderName,
       text: msg.text,
+      ...(cleanImages.length > 0 ? { images: cleanImages } : {}),
       product: sanitizeProduct(msg.product),
       voucherProof: sanitizeVoucherProofForDb(msg.voucherProof),
       issuedVoucher: msg.issuedVoucher || null,
@@ -219,6 +248,12 @@ function mergeMessageLists(current: ChatMessage[], incoming: ChatMessage[]): Cha
       map.set(m.id, {
         ...existing,
         ...m,
+        images:
+          m.images && m.images.length > 0
+            ? m.images
+            : existing.images && existing.images.length > 0
+              ? existing.images
+              : undefined,
         voucherProof: m.voucherProof?.proofImage
           ? m.voucherProof
           : existing.voucherProof?.proofImage
@@ -238,7 +273,10 @@ function mergeMessageLists(current: ChatMessage[], incoming: ChatMessage[]): Cha
 
 function messagesSignature(list: ChatMessage[]): string {
   return list
-    .map((m) => `${m.id}:${m.readByAdmin ? 1 : 0}:${m.readByCustomer ? 1 : 0}`)
+    .map(
+      (m) =>
+        `${m.id}:${m.readByAdmin ? 1 : 0}:${m.readByCustomer ? 1 : 0}:${m.images?.length || 0}`
+    )
     .join(',');
 }
 
@@ -254,6 +292,7 @@ interface ChatContextType {
     product?: PingedProduct | null,
     targetConversationId?: string,
     extra?: {
+      images?: string[] | null;
       voucherProof?: VoucherProofPayload | null;
       issuedVoucher?: IssuedVoucherBubblePayload | null;
     }
@@ -686,7 +725,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           : '🧶 Tiệm Cuộn Len vừa trả lời bạn',
         body: latest.product
           ? `[${latest.product.name}] ${latest.text}`
-          : latest.text,
+          : latest.images && latest.images.length > 0
+            ? latest.text
+              ? `📷 ${latest.text}`
+              : `📷 Đã gửi ${latest.images.length} ảnh mẫu`
+            : latest.text,
         conversationId: latest.conversationId,
         onClick: () => {
           setIsOpen(true);
@@ -713,7 +756,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         customerEmail: user?.email,
         senderRole: 'admin',
         senderName: 'Tiệm Cuộn Len',
-        text: 'Xin chào! 🧶 Bạn cần hỏi thông tin hay đặt mẫu len nào? Bấm nút "+ SP" bên dưới để đính kèm sản phẩm cần tư vấn nhé!',
+        text: 'Xin chào! 🧶 Bạn cần hỏi mẫu sẵn hay muốn gửi ảnh mẫu bên ngoài nhờ Tiệm đan theo yêu cầu? Bấm "+ SP" hoặc biểu tượng ảnh bên dưới nhé!',
         product: null,
         createdAt: new Date().toISOString(),
         readByAdmin: true,
@@ -938,6 +981,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       product?: PingedProduct | null,
       targetConversationId?: string,
       extra?: {
+        images?: string[] | null;
         voucherProof?: VoucherProofPayload | null;
         issuedVoucher?: IssuedVoucherBubblePayload | null;
       }
@@ -948,7 +992,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const attachedProduct = sanitizeProduct(
         product !== undefined ? product : pendingProduct
       );
-      if (!trimmed && !attachedProduct && !extra?.voucherProof && !extra?.issuedVoucher) {
+      const cleanImages = sanitizeChatImagesForDb(extra?.images);
+      if (
+        !trimmed &&
+        !attachedProduct &&
+        cleanImages.length === 0 &&
+        !extra?.voucherProof &&
+        !extra?.issuedVoucher
+      ) {
         return;
       }
       lastSentAtRef.current = now;
@@ -984,6 +1035,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           customerNotifyEmail ||
           existingConv?.customerEmail;
 
+      const finalText =
+        trimmed ||
+        (attachedProduct
+          ? isAdmin
+            ? `Tiệm gửi bạn thông tin mẫu "${attachedProduct.name}" nhé!`
+            : `Mình quan tâm mẫu "${attachedProduct.name}", tư vấn giúp mình nhé!`
+          : '');
+
       const newMsg: ChatMessage = {
         id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         conversationId: convId,
@@ -991,11 +1050,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         customerEmail,
         senderRole: isAdmin ? 'admin' : 'customer',
         senderName: isAdmin ? 'Tiệm Cuộn Len' : customerName,
-        text:
-          trimmed ||
-          (isAdmin
-            ? `Tiệm gửi bạn thông tin mẫu "${attachedProduct?.name}" nhé!`
-            : `Mình quan tâm mẫu "${attachedProduct?.name}", tư vấn giúp mình nhé!`),
+        text: finalText,
+        images: cleanImages.length > 0 ? cleanImages : undefined,
         product: attachedProduct,
         voucherProof: extra?.voucherProof || null,
         issuedVoucher: extra?.issuedVoucher || null,

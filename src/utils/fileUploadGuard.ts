@@ -337,7 +337,78 @@ export function validateBase64ImageUpload(
   };
   }
 
-  export type CloudMediaPurpose = 'product' | 'voucher_proof';
+  export type CloudMediaPurpose = 'product' | 'voucher_proof' | 'chat_image';
+
+  /**
+   * Compresses a chat reference photo on Web while preserving original aspect ratio
+   * (max 1280px edge, WebP 0.84 with JPEG fallback so stitches/colors stay sharp at ~80-250KB).
+   */
+  export async function compressChatImageWeb(
+    file: File,
+    maxDim: number = 1280
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh từ thiết bị.'));
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        if (typeof document === 'undefined' || typeof window === 'undefined') {
+          resolve(rawDataUrl);
+          return;
+        }
+        const img = new window.Image();
+        img.onerror = () => resolve(rawDataUrl);
+        img.onload = () => {
+          try {
+            let w = img.naturalWidth || img.width || 800;
+            let h = img.naturalHeight || img.height || 800;
+            if (w > maxDim || h > maxDim) {
+              const ratio = Math.min(maxDim / w, maxDim / h);
+              w = Math.max(1, Math.round(w * ratio));
+              h = Math.max(1, Math.round(h * ratio));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+
+            // Prefer compact WebP; fallback to JPEG on older Safari or if still heavy
+            const webpOut = canvas.toDataURL('image/webp', 0.84);
+            if (
+              webpOut.startsWith('data:image/webp') &&
+              webpOut.length <= Math.floor(1.4 * 1024 * 1024 * 1.33)
+            ) {
+              resolve(webpOut);
+              return;
+            }
+
+            // Fill warm white backdrop before JPEG export so transparent PNGs don't turn black
+            ctx.globalCompositeOperation = 'destination-over';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, w, h);
+            ctx.globalCompositeOperation = 'source-over';
+
+            let jpegOut = canvas.toDataURL('image/jpeg', 0.82);
+            if (jpegOut.length > Math.floor(1.35 * 1024 * 1024 * 1.33)) {
+              jpegOut = canvas.toDataURL('image/jpeg', 0.68);
+            }
+            resolve(jpegOut);
+          } catch {
+            resolve(rawDataUrl);
+          }
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
 
   export interface CloudMediaUploadResult {
   success: boolean;
@@ -363,7 +434,7 @@ export function validateBase64ImageUpload(
   export async function uploadImageToCloudMedia(
   uriOrDataUri: string,
   purpose: CloudMediaPurpose,
-  meta?: { orderId?: string; productId?: string }
+  meta?: { orderId?: string; productId?: string; conversationId?: string }
   ): Promise<CloudMediaUploadResult> {
   if (!uriOrDataUri || typeof uriOrDataUri !== 'string') {
     return { success: false, error: 'Đường dẫn ảnh rỗng.' };
@@ -434,6 +505,7 @@ export function validateBase64ImageUpload(
           dataUri: trimmed,
           orderId: meta?.orderId,
           productId: meta?.productId,
+          conversationId: meta?.conversationId,
           ...(oauthToken ? { oauthToken, oauthProvider } : {}),
         }),
       });

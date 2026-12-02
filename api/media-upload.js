@@ -22,18 +22,31 @@ function escapeHtmlAttr(str) {
 
 // Sliding-window rate limit per IP for media uploads
 const uploadRateWindows = new Map();
+const guestHourlyUploadWindows = new Map();
 const UPLOAD_WINDOW_MS = 60 * 1000;
+const UPLOAD_HOUR_WINDOW_MS = 60 * 60 * 1000;
+const MAX_GUEST_CHAT_UPLOADS_PER_MIN = 5;
+const MAX_GUEST_CHAT_UPLOADS_PER_HOUR = 20;
 const MAX_CUSTOMER_UPLOADS_PER_MIN = 12;
 const MAX_ADMIN_UPLOADS_PER_MIN = 80;
 
 // Maximum binary sizes per upload purpose
 const MAX_PRODUCT_IMAGE_BYTES = 3 * 1024 * 1024; // 3 MB processed WebP/JPEG
 const MAX_PROOF_IMAGE_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MB screenshot
+const MAX_CHAT_IMAGE_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MB custom reference photo
 
-function checkUploadRateLimit(ip, isAdmin) {
+function checkUploadRateLimit(ip, roleTier) {
   const now = Date.now();
-  const key = `${isAdmin ? 'adm' : 'usr'}:${ip || 'unknown'}`;
-  const maxAllowed = isAdmin ? MAX_ADMIN_UPLOADS_PER_MIN : MAX_CUSTOMER_UPLOADS_PER_MIN;
+  const safeIp = ip || 'unknown';
+  const tier = roleTier === 'admin' ? 'adm' : roleTier === 'user' ? 'usr' : 'gst';
+  const key = `${tier}:${safeIp}`;
+  const maxAllowed =
+    roleTier === 'admin'
+      ? MAX_ADMIN_UPLOADS_PER_MIN
+      : roleTier === 'user'
+        ? MAX_CUSTOMER_UPLOADS_PER_MIN
+        : MAX_GUEST_CHAT_UPLOADS_PER_MIN;
+
   const entry = uploadRateWindows.get(key) || { ts: [] };
   entry.ts = entry.ts.filter((t) => now - t < UPLOAD_WINDOW_MS);
   entry.ts.push(now);
@@ -42,7 +55,27 @@ function checkUploadRateLimit(ip, isAdmin) {
     const oldest = uploadRateWindows.keys().next().value;
     if (oldest) uploadRateWindows.delete(oldest);
   }
-  return entry.ts.length <= maxAllowed;
+  if (entry.ts.length > maxAllowed) {
+    return false;
+  }
+
+  // Extra hourly cap for unauthenticated guest chat image uploads to protect R2 storage
+  if (roleTier === 'guest') {
+    const hKey = `gst_h:${safeIp}`;
+    const hEntry = guestHourlyUploadWindows.get(hKey) || { ts: [] };
+    hEntry.ts = hEntry.ts.filter((t) => now - t < UPLOAD_HOUR_WINDOW_MS);
+    hEntry.ts.push(now);
+    guestHourlyUploadWindows.set(hKey, hEntry);
+    if (guestHourlyUploadWindows.size > 1500) {
+      const oldest = guestHourlyUploadWindows.keys().next().value;
+      if (oldest) guestHourlyUploadWindows.delete(oldest);
+    }
+    if (hEntry.ts.length > MAX_GUEST_CHAT_UPLOADS_PER_HOUR) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -436,12 +469,17 @@ module.exports = withGlobalErrorHandler(
       'dataUri',
       'orderId',
       'productId',
+      'conversationId',
       'oauthToken',
       'oauthProvider',
     ]);
 
     const purpose = sanitizeTextServer(cleanBody.purpose || 'product', 24).toLowerCase();
-    if (purpose !== 'product' && purpose !== 'voucher_proof') {
+    if (
+      purpose !== 'product' &&
+      purpose !== 'voucher_proof' &&
+      purpose !== 'chat_image'
+    ) {
       return res.status(400).json({
         success: false,
         error: 'Mục đích tải ảnh không hợp lệ.',
@@ -461,18 +499,29 @@ module.exports = withGlobalErrorHandler(
           error: 'Chỉ Quản trị viên Tiệm Cuộn Len mới có quyền đăng tải ảnh sản phẩm.',
         });
       }
-    } else if (!caller) {
-      return res.status(401).json({
-        success: false,
-        error: 'Vui lòng đăng nhập tài khoản để gửi ảnh minh chứng nhận quà nhé!',
-      });
+    } else if (purpose === 'voucher_proof') {
+      if (!caller) {
+        return res.status(401).json({
+          success: false,
+          error: 'Vui lòng đăng nhập tài khoản để gửi ảnh minh chứng nhận quà nhé!',
+        });
+      }
+    } else if (purpose === 'chat_image' && !caller) {
+      const convId = sanitizeTextServer(cleanBody.conversationId || '', 80);
+      if (!/^[a-zA-Z0-9_-]{4,80}$/.test(convId)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Phiên trò chuyện không hợp lệ để tải ảnh.',
+        });
+      }
     }
 
-    const isAdmin = Boolean(caller && caller.isAdmin);
-    if (!checkUploadRateLimit(telemetry.ip, isAdmin)) {
+    const roleTier =
+      caller && caller.isAdmin ? 'admin' : caller ? 'user' : 'guest';
+    if (!checkUploadRateLimit(telemetry.ip, roleTier)) {
       return res.status(429).json({
         success: false,
-        error: 'Bạn đang tải ảnh quá nhanh. Vui lòng đợi ít giây rồi thử lại nhé!',
+        error: 'Bạn đang tải ảnh quá nhanh. Vui lòng đợi ít phút rồi thử lại nhé!',
       });
     }
 
@@ -491,7 +540,11 @@ module.exports = withGlobalErrorHandler(
     );
 
     const maxBytes =
-      purpose === 'product' ? MAX_PRODUCT_IMAGE_BYTES : MAX_PROOF_IMAGE_BYTES;
+      purpose === 'product'
+        ? MAX_PRODUCT_IMAGE_BYTES
+        : purpose === 'chat_image'
+          ? MAX_CHAT_IMAGE_BYTES
+          : MAX_PROOF_IMAGE_BYTES;
     const estimatedBytes = Math.floor((base64Payload.length * 3) / 4);
     if (estimatedBytes < 16 || estimatedBytes > maxBytes) {
       return res.status(413).json({
@@ -534,7 +587,12 @@ module.exports = withGlobalErrorHandler(
         ? crypto.randomUUID()
         : crypto.randomBytes(16).toString('hex');
 
-    const folder = purpose === 'product' ? 'products' : 'proofs';
+    const folder =
+      purpose === 'product'
+        ? 'products'
+        : purpose === 'chat_image'
+          ? 'chat'
+          : 'proofs';
     const objectKey = `${folder}/${uuid}.${magic.ext}`;
     const cacheControl = 'public, max-age=31536000, immutable';
 
