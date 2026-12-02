@@ -34,11 +34,14 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
     ArrowRight,
+    ChevronLeft,
+    ChevronRight,
     CreditCard,
     Gift,
     Heart,
     HeartHandshake,
     Package,
+    Pin,
     PlusCircle,
     Search,
     Share2,
@@ -135,7 +138,14 @@ export default function HomeScreen() {
     cartCount,
     favorites,
   } = useShop();
-  const { shopCategories } = useProducts();
+  const {
+    shopCategories,
+    pinnedProductIds,
+    pinSyncState,
+    togglePinProduct,
+    movePinnedProduct,
+    clearAllPinnedProducts,
+  } = useProducts();
   const { user, role, isAuthenticated } = useAuth();
   const { orders } = useOrders();
   const isAdmin = role === 'admin';
@@ -220,6 +230,27 @@ export default function HomeScreen() {
     [uniqueProducts]
   );
 
+  const pinnedRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    pinnedProductIds.forEach((id, idx) => {
+      map.set(id, idx + 1);
+    });
+    return map;
+  }, [pinnedProductIds]);
+
+  const pinnedProductsList = useMemo(() => {
+    const byId = new Map<string, Product>();
+    for (const p of uniqueProducts) {
+      byId.set(p.id, p);
+    }
+    const ordered: Product[] = [];
+    for (const pid of pinnedProductIds) {
+      const match = byId.get(pid);
+      if (match) ordered.push(match);
+    }
+    return ordered;
+  }, [uniqueProducts, pinnedProductIds]);
+
   const filteredProducts = useMemo(() => {
     let list = [...uniqueProducts];
     if (selectedMainLine === 'len') {
@@ -247,6 +278,9 @@ export default function HomeScreen() {
     }
     if (sortBy === 'popular') {
       list.sort((a, b) => {
+        const pinA = pinnedRankMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const pinB = pinnedRankMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (pinA !== pinB) return pinA - pinB;
         const soldDiff =
           getRealProductSoldCount(b) - getRealProductSoldCount(a);
         if (soldDiff !== 0) return soldDiff;
@@ -280,7 +314,14 @@ export default function HomeScreen() {
       });
     }
     return list;
-  }, [uniqueProducts, selectedMainLine, selectedCategory, search, sortBy]);
+  }, [
+    uniqueProducts,
+    selectedMainLine,
+    selectedCategory,
+    search,
+    sortBy,
+    pinnedRankMap,
+  ]);
 
   const featuredProducts = useMemo(
     () =>
@@ -318,6 +359,13 @@ export default function HomeScreen() {
     [router]
   );
 
+  const handleTogglePin = useCallback(
+    (productId: string) => {
+      void togglePinProduct(productId);
+    },
+    [togglePinProduct]
+  );
+
   const renderProductItem = useCallback(
     ({ item }: { item: Product }) => (
       <ProductCard
@@ -325,9 +373,12 @@ export default function HomeScreen() {
         variant="grid"
         numColumns={numColumns}
         onPress={handleCardPress}
+        pinnedRank={pinnedRankMap.get(item.id) ?? null}
+        showPinControl={isAdmin}
+        onTogglePin={isAdmin ? handleTogglePin : undefined}
       />
     ),
-    [numColumns, handleCardPress]
+    [numColumns, handleCardPress, pinnedRankMap, isAdmin, handleTogglePin]
   );
 
   const showHeroAndFeatured = !search;
@@ -1040,6 +1091,105 @@ export default function HomeScreen() {
             );
           })}
         </ScrollView>
+
+        {/* Admin Pin Manager Bar for "Tất cả sản phẩm" */}
+        {isAdmin && (
+          <View
+            style={[
+              styles.adminPinBar,
+              isMobile && styles.adminPinBarMobile,
+              pinnedProductsList.length === 0 && styles.adminPinBarEmpty,
+            ]}>
+            {pinnedProductsList.length > 0 ? (
+              <>
+                <View style={styles.adminPinBarHeader}>
+                  <View style={styles.adminPinTitleRow}>
+                    <Pin size={13} color="#9A3412" fill="#9A3412" />
+                    <Text style={styles.adminPinTitle}>
+                      Đang ghim {pinnedProductsList.length} SP đầu mục Tất cả sản phẩm
+                    </Text>
+                    {pinSyncState === 'saving' && (
+                      <Text style={styles.adminPinSyncBadge}>Đang lưu...</Text>
+                    )}
+                    {pinSyncState === 'saved' && (
+                      <Text style={[styles.adminPinSyncBadge, styles.adminPinSyncSaved]}>
+                        ✓ Đã đồng bộ
+                      </Text>
+                    )}
+                    {pinSyncState === 'error' && (
+                      <Text style={[styles.adminPinSyncBadge, styles.adminPinSyncErr]}>
+                        ⚠️ Lỗi đồng bộ
+                      </Text>
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    style={styles.adminPinClearBtn}
+                    onPress={() => void clearAllPinnedProducts()}
+                    activeOpacity={0.8}>
+                    <Text style={styles.adminPinClearText}>Bỏ ghim hết</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.adminPinChipsScroll}>
+                  {pinnedProductsList.map((item, idx) => (
+                    <View key={`pin-chip-${item.id}`} style={styles.adminPinChip}>
+                      <View style={styles.adminPinRankDot}>
+                        <Text style={styles.adminPinRankText}>#{idx + 1}</Text>
+                      </View>
+                      {item.image && typeof item.image === 'string' ? (
+                        <Image
+                          source={{ uri: item.image }}
+                          style={styles.adminPinThumb}
+                          resizeMode="cover"
+                        />
+                      ) : null}
+                      <Text style={styles.adminPinName} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <TouchableOpacity
+                        style={[
+                          styles.adminPinMoveBtn,
+                          idx === 0 && styles.adminPinMoveBtnDisabled,
+                        ]}
+                        disabled={idx === 0}
+                        onPress={() => void movePinnedProduct(item.id, 'up')}
+                        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                        <ChevronLeft size={13} color="#5C4332" />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          styles.adminPinMoveBtn,
+                          idx === pinnedProductsList.length - 1 &&
+                            styles.adminPinMoveBtnDisabled,
+                        ]}
+                        disabled={idx === pinnedProductsList.length - 1}
+                        onPress={() => void movePinnedProduct(item.id, 'down')}
+                        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                        <ChevronRight size={13} color="#5C4332" />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.adminPinRemoveBtn}
+                        onPress={() => void togglePinProduct(item.id)}
+                        hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                        <X size={12} color="#991B1B" />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </ScrollView>
+              </>
+            ) : (
+              <View style={styles.adminPinHintRow}>
+                <Pin size={13} color="#78563E" />
+                <Text style={styles.adminPinHintText}>
+                  Mẹo Admin: Bấm biểu tượng Ghim ở góc phải thẻ sản phẩm bên dưới để đẩy mẫu lên đầu mục Tất cả sản phẩm.
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
       </View>
     </View>
   );
@@ -2066,5 +2216,151 @@ const styles = StyleSheet.create({
     color: '#6B5344',
     marginTop: 1,
     fontWeight: '500',
+  },
+  /* Admin Pin Manager Bar inside All Products */
+  adminPinBar: {
+    marginHorizontal: 24,
+    marginTop: 10,
+    marginBottom: 4,
+    backgroundColor: '#FFFBEB',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  adminPinBarMobile: {
+    marginHorizontal: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  adminPinBarEmpty: {
+    backgroundColor: 'rgba(255, 253, 249, 0.78)',
+    borderStyle: 'dashed',
+    borderColor: '#C9B29B',
+    paddingVertical: 7,
+  },
+  adminPinBarHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  adminPinTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    flex: 1,
+    minWidth: 180,
+  },
+  adminPinTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#7C2D12',
+  },
+  adminPinSyncBadge: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#92400E',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  adminPinSyncSaved: {
+    color: '#065F46',
+    backgroundColor: '#D1FAE5',
+  },
+  adminPinSyncErr: {
+    color: '#991B1B',
+    backgroundColor: '#FEE2E2',
+  },
+  adminPinClearBtn: {
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  adminPinClearText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#991B1B',
+  },
+  adminPinChipsScroll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 2,
+  },
+  adminPinChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingLeft: 5,
+    paddingRight: 6,
+  },
+  adminPinRankDot: {
+    backgroundColor: '#B45309',
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  adminPinRankText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#FFFDF9',
+  },
+  adminPinThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#F3ECE2',
+  },
+  adminPinName: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#3D2B1F',
+    maxWidth: 120,
+  },
+  adminPinMoveBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#F3ECE2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adminPinMoveBtnDisabled: {
+    opacity: 0.35,
+  },
+  adminPinRemoveBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adminPinHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  adminPinHintText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#6B4E3B',
+    lineHeight: 16,
   },
 });

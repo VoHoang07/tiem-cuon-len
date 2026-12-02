@@ -19,12 +19,15 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
     AlertTriangle,
+    ArrowDown,
+    ArrowUp,
     ChevronLeft,
     Edit3,
     FileText,
     Home,
     Layers,
     Package,
+    Pin,
     Plus,
     Search,
     Trash2,
@@ -55,6 +58,11 @@ export default function ManageProductsScreen() {
     addShopCategory,
     removeShopCategory,
     resetShopCategories,
+    pinnedProductIds,
+    pinSyncState,
+    togglePinProduct,
+    movePinnedProduct,
+    clearAllPinnedProducts,
   } = useProducts();
   const { role, isLoading } = useAuth();
   const { width: rawWidth } = useWindowDimensions();
@@ -62,6 +70,7 @@ export default function ManageProductsScreen() {
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Category>('All');
+  const [showPinnedOnly, setShowPinnedOnly] = useState(false);
   const [drafts, setDrafts] = useState<AdminProductDraft[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importMessage, setImportMessage] = useState<{
@@ -129,8 +138,32 @@ export default function ManageProductsScreen() {
     setDrafts(next);
   };
 
+  const pinnedRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    pinnedProductIds.forEach((id, idx) => {
+      map.set(id, idx + 1);
+    });
+    return map;
+  }, [pinnedProductIds]);
+
+  const pinnedProductsList = useMemo(() => {
+    const byId = new Map<string, Product>();
+    for (const p of products) {
+      byId.set(p.id, p);
+    }
+    const ordered: Product[] = [];
+    for (const pid of pinnedProductIds) {
+      const match = byId.get(pid);
+      if (match) ordered.push(match);
+    }
+    return ordered;
+  }, [products, pinnedProductIds]);
+
   const filteredProducts = useMemo(() => {
     let list = [...products];
+    if (showPinnedOnly) {
+      list = list.filter((p) => pinnedRankMap.has(p.id));
+    }
     if (selectedCategory !== 'All') {
       list = list.filter((p) => p.category === selectedCategory);
     }
@@ -142,8 +175,14 @@ export default function ManageProductsScreen() {
           p.material.toLowerCase().includes(q)
       );
     }
+    list.sort((a, b) => {
+      const pinA = pinnedRankMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const pinB = pinnedRankMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      if (pinA !== pinB) return pinA - pinB;
+      return 0;
+    });
     return list;
-  }, [products, selectedCategory, search]);
+  }, [products, selectedCategory, search, showPinnedOnly, pinnedRankMap]);
 
   const madeToOrderCount = useMemo(
     () => products.filter((p) => p.isMadeToOrder !== false).length,
@@ -187,10 +226,16 @@ export default function ManageProductsScreen() {
   const renderItem = ({ item }: { item: Product }) => {
     const revStats = getRealProductReviewStats(item);
     const soldCount = getRealProductSoldCount(item);
+    const pinRank = pinnedRankMap.get(item.id) ?? null;
+    const isPinned = pinRank !== null;
     return (
       <View style={styles.constrainedRow}>
         <TouchableOpacity
-          style={[styles.productItem, isMobile && styles.productItemMobile]}
+          style={[
+            styles.productItem,
+            isMobile && styles.productItemMobile,
+            isPinned && styles.productItemPinned,
+          ]}
           onPress={() => router.push(`/product/${item.id}`)}
           activeOpacity={0.8}>
           <View style={styles.productImageContainer}>
@@ -215,6 +260,12 @@ export default function ManageProductsScreen() {
               {formatVND(item.price)}
             </Text>
             <View style={[styles.productMeta, { flexWrap: 'wrap' }]}>
+              {isPinned && (
+                <View style={styles.pinnedRankPill}>
+                  <Pin size={10} color="#FFFDF9" fill="#FFFDF9" />
+                  <Text style={styles.pinnedRankPillText}>Ghim #{pinRank}</Text>
+                </View>
+              )}
               <View
                 style={[
                   styles.stockPill,
@@ -242,16 +293,41 @@ export default function ManageProductsScreen() {
             </View>
           </View>
 
-          <View style={styles.productActions}>
+          <View style={[styles.productActions, isMobile && styles.productActionsMobile]}>
             <TouchableOpacity
-              style={styles.editBtn}
-              onPress={() => router.push(`/edit-product/${item.id}`)}>
-              <Edit3 size={17} color="#3D2B1F" />
+              style={[
+                styles.pinBtn,
+                isMobile && styles.actionBtnCompact,
+                isPinned && styles.pinBtnActive,
+              ]}
+              onPress={(e: any) => {
+                e?.stopPropagation?.();
+                void togglePinProduct(item.id);
+              }}
+              accessibilityLabel={
+                isPinned ? 'Bỏ ghim sản phẩm' : 'Ghim lên đầu mục Tất cả sản phẩm'
+              }>
+              <Pin
+                size={15}
+                color={isPinned ? '#FFFDF9' : '#3D2B1F'}
+                fill={isPinned ? '#FFFDF9' : 'transparent'}
+              />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.deleteBtn}
-              onPress={() => handleDelete(item)}>
-              <Trash2 size={17} color={COLORS.error} />
+              style={[styles.editBtn, isMobile && styles.actionBtnCompact]}
+              onPress={(e: any) => {
+                e?.stopPropagation?.();
+                router.push(`/edit-product/${item.id}`);
+              }}>
+              <Edit3 size={16} color="#3D2B1F" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.deleteBtn, isMobile && styles.actionBtnCompact]}
+              onPress={(e: any) => {
+                e?.stopPropagation?.();
+                handleDelete(item);
+              }}>
+              <Trash2 size={16} color={COLORS.error} />
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -444,6 +520,105 @@ export default function ManageProductsScreen() {
         </View>
       )}
 
+      {/* Pinned Products Order Manager (All Products Section) */}
+      {pinnedProductsList.length > 0 && (
+        <View
+          style={[
+            styles.pinnedSectionBox,
+            isMobile && styles.pinnedSectionBoxMobile,
+          ]}>
+          <View style={styles.pinnedSectionHeader}>
+            <View style={styles.pinnedSectionTitleWrap}>
+              <Pin size={15} color="#9A3412" fill="#9A3412" />
+              <Text style={styles.pinnedSectionTitle}>
+                Đang ghim đầu mục Tất cả sản phẩm ({pinnedProductsList.length})
+              </Text>
+              {pinSyncState === 'saving' && (
+                <Text style={styles.pinSyncChip}>Đang lưu...</Text>
+              )}
+              {pinSyncState === 'saved' && (
+                <Text style={[styles.pinSyncChip, styles.pinSyncChipSaved]}>
+                  ✓ Đã đồng bộ
+                </Text>
+              )}
+              {pinSyncState === 'error' && (
+                <Text style={[styles.pinSyncChip, styles.pinSyncChipError]}>
+                  ⚠️ Lỗi đồng bộ
+                </Text>
+              )}
+            </View>
+            <TouchableOpacity
+              style={styles.clearPinsBtn}
+              onPress={() => void clearAllPinnedProducts()}
+              activeOpacity={0.8}>
+              <Text style={styles.clearPinsBtnText}>Bỏ ghim hết</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.pinnedSectionSub}>
+            Dùng nút mũi tên để sắp xếp thứ tự hiển thị #1, #2... ngoài trang chủ:
+          </Text>
+
+          {pinnedProductsList.map((item, idx) => (
+            <View key={`pinned-row-${item.id}`} style={styles.pinnedCardRow}>
+              <View style={styles.pinnedOrderBadge}>
+                <Text style={styles.pinnedOrderBadgeText}>#{idx + 1}</Text>
+              </View>
+              <View style={styles.pinnedThumbWrap}>
+                {item.image ? (
+                  <Image
+                    source={
+                      typeof item.image === 'string'
+                        ? { uri: item.image }
+                        : (item.image as any)
+                    }
+                    style={styles.productThumb}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <Text style={{ fontSize: 16 }}>
+                    {getCategoryEmoji(item.category)}
+                  </Text>
+                )}
+              </View>
+              <View style={styles.pinnedRowInfo}>
+                <Text style={styles.pinnedRowName} numberOfLines={1}>
+                  {item.name}
+                </Text>
+                <Text style={styles.pinnedRowPrice}>
+                  {formatVND(item.price)}
+                </Text>
+              </View>
+              <View style={styles.pinnedRowActions}>
+                <TouchableOpacity
+                  style={[
+                    styles.pinOrderBtn,
+                    idx === 0 && styles.pinOrderBtnDisabled,
+                  ]}
+                  disabled={idx === 0}
+                  onPress={() => void movePinnedProduct(item.id, 'up')}>
+                  <ArrowUp size={14} color="#3D2B1F" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.pinOrderBtn,
+                    idx === pinnedProductsList.length - 1 &&
+                      styles.pinOrderBtnDisabled,
+                  ]}
+                  disabled={idx === pinnedProductsList.length - 1}
+                  onPress={() => void movePinnedProduct(item.id, 'down')}>
+                  <ArrowDown size={14} color="#3D2B1F" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.pinUnpinRowBtn}
+                  onPress={() => void togglePinProduct(item.id)}>
+                  <X size={14} color={COLORS.error} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))}
+        </View>
+      )}
+
       {/* Search & Category Filter */}
       <View style={[styles.searchBar, isMobile && styles.searchBarMobile]}>
         <Search size={17} color={COLORS.mediumText} />
@@ -466,12 +641,44 @@ export default function ManageProductsScreen() {
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
           paddingHorizontal: isMobile ? 12 : SPACING.lg,
           marginTop: 4,
         }}>
-        <Text style={{ fontSize: 13, fontWeight: '700', color: '#5C4332' }}>
-          Danh mục ({shopCategories.length})
-        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#5C4332' }}>
+            Danh mục ({shopCategories.length})
+          </Text>
+          <TouchableOpacity
+            onPress={() => setShowPinnedOnly((v) => !v)}
+            activeOpacity={0.8}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              backgroundColor: showPinnedOnly ? '#B45309' : '#FFFBEB',
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: showPinnedOnly ? '#B45309' : '#F59E0B',
+            }}>
+            <Pin
+              size={11}
+              color={showPinnedOnly ? '#FFFDF9' : '#9A3412'}
+              fill={showPinnedOnly ? '#FFFDF9' : 'transparent'}
+            />
+            <Text
+              style={{
+                fontSize: 11.5,
+                fontWeight: '800',
+                color: showPinnedOnly ? '#FFFDF9' : '#9A3412',
+              }}>
+              Đã ghim ({pinnedProductsList.length})
+            </Text>
+          </TouchableOpacity>
+        </View>
         <TouchableOpacity
           onPress={() => setShowCatManager((v) => !v)}
           activeOpacity={0.75}
@@ -1111,8 +1318,191 @@ const styles = StyleSheet.create({
   },
   productActions: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 7,
     marginLeft: 8,
+  },
+  productActionsMobile: {
+    gap: 5,
+    marginLeft: 6,
+  },
+  actionBtnCompact: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+  },
+  productItemPinned: {
+    borderColor: '#F59E0B',
+    backgroundColor: '#FFFDF7',
+  },
+  pinnedRankPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#B45309',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  pinnedRankPillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#FFFDF9',
+  },
+  pinBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#F3ECE2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#D8C3AD',
+  },
+  pinBtnActive: {
+    backgroundColor: '#B45309',
+    borderColor: '#9A3412',
+  },
+  pinnedSectionBox: {
+    marginHorizontal: SPACING.lg,
+    marginBottom: SPACING.md,
+    backgroundColor: '#FFFBEB',
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+    padding: 13,
+    gap: 8,
+    ...SHADOWS.small,
+  },
+  pinnedSectionBoxMobile: {
+    marginHorizontal: 12,
+    padding: 11,
+  },
+  pinnedSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  pinnedSectionTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    flex: 1,
+    minWidth: 180,
+  },
+  pinnedSectionTitle: {
+    fontSize: 13.5,
+    fontWeight: '900',
+    color: '#7C2D12',
+  },
+  pinSyncChip: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#92400E',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  pinSyncChipSaved: {
+    color: '#065F46',
+    backgroundColor: '#D1FAE5',
+  },
+  pinSyncChipError: {
+    color: '#991B1B',
+    backgroundColor: '#FEE2E2',
+  },
+  clearPinsBtn: {
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  clearPinsBtnText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#991B1B',
+  },
+  pinnedSectionSub: {
+    fontSize: 12,
+    color: '#78350F',
+    fontWeight: '600',
+  },
+  pinnedCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    padding: 8,
+  },
+  pinnedOrderBadge: {
+    backgroundColor: '#B45309',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  pinnedOrderBadgeText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#FFFDF9',
+  },
+  pinnedThumbWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: '#F3ECE2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinnedRowInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  pinnedRowName: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#3D2B1F',
+  },
+  pinnedRowPrice: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
+  pinnedRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  pinOrderBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: '#F3ECE2',
+    borderWidth: 1,
+    borderColor: '#D8C3AD',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinOrderBtnDisabled: {
+    opacity: 0.35,
+  },
+  pinUnpinRowBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: '#FDF0ED',
+    borderWidth: 1,
+    borderColor: '#F5C9C0',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   editBtn: {
     width: 38,

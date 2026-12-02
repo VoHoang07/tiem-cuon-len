@@ -24,6 +24,7 @@ import {
     Heart,
     MessageCircle,
     Minus,
+    Pin,
     Plus,
     Share2,
     ShoppingCart,
@@ -79,6 +80,9 @@ interface ProductCardProps {
   numColumns?: number;
   hideCategoryBadge?: boolean;
   containerPadding?: number;
+  pinnedRank?: number | null;
+  showPinControl?: boolean;
+  onTogglePin?: (productId: string) => void;
 }
 
 export const ProductCard = memo(function ProductCard({
@@ -88,6 +92,9 @@ export const ProductCard = memo(function ProductCard({
   numColumns = 2,
   hideCategoryBadge = false,
   containerPadding,
+  pinnedRank = null,
+  showPinControl = false,
+  onTogglePin,
 }: ProductCardProps) {
   const router = useRouter();
   const { toggleFavorite, isFavorite } = useFavorites();
@@ -247,9 +254,16 @@ export const ProductCard = memo(function ProductCard({
     setTimeout(() => setJustAdded(false), 1100);
   };
 
+  const isPinned = typeof pinnedRank === 'number' && pinnedRank > 0;
+
   const handleAdminEdit = (e?: any) => {
     e?.stopPropagation?.();
     router.push(`/edit-product/${product.id}`);
+  };
+
+  const handleAdminPinToggle = (e?: any) => {
+    e?.stopPropagation?.();
+    onTogglePin?.(product.id);
   };
 
   return (
@@ -260,7 +274,7 @@ export const ProductCard = memo(function ProductCard({
         Platform.OS !== 'web' && { transform: [{ scale: scaleAnim }] },
       ]}>
       <Pressable
-        style={styles.card}
+        style={[styles.card, isPinned && styles.cardPinned]}
         onPress={() => onPress(product)}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}>
@@ -312,15 +326,52 @@ export const ProductCard = memo(function ProductCard({
             </View>
           )}
 
-          {/* Top-Right Action: Admin gets Quick Edit; Client gets Favorite Heart */}
+          {/* Pinned Badge (bottom-left of image so it never collides with category or action buttons) */}
+          {isPinned && (
+            <View style={styles.pinnedTag}>
+              <Pin size={10} color="#FFFDF9" fill="#FFFDF9" />
+              <Text style={styles.pinnedTagText}>
+                {isAdmin
+                  ? `Ghim #${pinnedRank}`
+                  : isDesktop
+                    ? 'Shop ghim'
+                    : 'Ghim'}
+              </Text>
+            </View>
+          )}
+
+          {/* Top-Right Action: Admin gets Quick Edit (+ optional Pin); Client gets Favorite Heart */}
           {isAdmin ? (
-            <TouchableOpacity
-              style={[styles.favButton, styles.adminEditBadge]}
-              onPress={handleAdminEdit}
-              activeOpacity={0.8}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Edit3 size={15} color="#3D2B1F" />
-            </TouchableOpacity>
+            <View style={styles.adminCornerActions}>
+              <TouchableOpacity
+                style={[styles.cornerIconBtn, styles.adminEditBadge]}
+                onPress={handleAdminEdit}
+                activeOpacity={0.8}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                <Edit3 size={15} color="#3D2B1F" />
+              </TouchableOpacity>
+              {showPinControl && onTogglePin && (
+                <TouchableOpacity
+                  style={[
+                    styles.cornerIconBtn,
+                    isPinned ? styles.adminPinBadgeActive : styles.adminPinBadge,
+                  ]}
+                  onPress={handleAdminPinToggle}
+                  activeOpacity={0.8}
+                  accessibilityLabel={
+                    isPinned
+                      ? 'Bỏ ghim sản phẩm này'
+                      : 'Ghim sản phẩm lên đầu mục Tất cả sản phẩm'
+                  }
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                  <Pin
+                    size={14}
+                    color={isPinned ? '#FFFDF9' : '#3D2B1F'}
+                    fill={isPinned ? '#FFFDF9' : 'transparent'}
+                  />
+                </TouchableOpacity>
+              )}
+            </View>
           ) : (
             <TouchableOpacity
               style={[styles.favButton, fav && styles.favButtonActive]}
@@ -724,6 +775,9 @@ export const ProductCard = memo(function ProductCard({
     prev.variant === next.variant &&
     prev.numColumns === next.numColumns &&
     prev.onPress === next.onPress &&
+    prev.pinnedRank === next.pinnedRank &&
+    prev.showPinControl === next.showPinControl &&
+    prev.onTogglePin === next.onTogglePin &&
     prev.product.id === next.product.id &&
     prev.product.name === next.product.name &&
     prev.product.price === next.product.price &&
@@ -755,6 +809,10 @@ const styles = StyleSheet.create({
       web: { backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' } as any,
       default: {},
     }),
+  },
+  cardPinned: {
+    borderColor: 'rgba(180, 83, 9, 0.48)',
+    borderWidth: 1.5,
   },
   imageContainer: {
     position: 'relative',
@@ -788,6 +846,52 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: '700',
     color: '#6B442A',
+  },
+  pinnedTag: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(154, 52, 18, 0.92)',
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(254, 215, 170, 0.75)',
+    ...SHADOWS.small,
+  },
+  pinnedTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFDF9',
+  },
+  adminCornerActions: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'column',
+    gap: 6,
+    alignItems: 'center',
+  },
+  cornerIconBtn: {
+    borderRadius: 16,
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...SHADOWS.small,
+  },
+  adminPinBadge: {
+    backgroundColor: 'rgba(255, 253, 249, 0.94)',
+    borderWidth: 1,
+    borderColor: '#D8C3AD',
+  },
+  adminPinBadgeActive: {
+    backgroundColor: '#B45309',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
   },
   favButton: {
     position: 'absolute',

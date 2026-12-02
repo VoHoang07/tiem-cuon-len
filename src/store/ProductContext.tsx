@@ -1026,6 +1026,8 @@ interface ProductContextType {
   productSoldCounts: Record<string, number>;
   shopReviews: Review[];
   shopCategories: ShopCategoryItem[];
+  pinnedProductIds: string[];
+  pinSyncState: 'idle' | 'saving' | 'saved' | 'error';
   isLoading: boolean;
   hasMore: boolean;
   loadMore: () => Promise<void>;
@@ -1050,6 +1052,12 @@ interface ProductContextType {
   }) => ShopCategoryItem | null;
   removeShopCategory: (categoryId: string) => void;
   resetShopCategories: () => void;
+  togglePinProduct: (productId: string) => Promise<boolean>;
+  movePinnedProduct: (
+    productId: string,
+    direction: 'up' | 'down'
+  ) => Promise<boolean>;
+  clearAllPinnedProducts: () => Promise<boolean>;
   refetchProducts: () => Promise<void>;
   ensureProductVariantsHydrated: (productId: string) => Promise<void>;
   importProductsFromRawData: (rawText: string) => Promise<number>;
@@ -1398,6 +1406,118 @@ async function fetchRemoteShopCategories(): Promise<ShopCategoryItem[] | null> {
       const parsed = JSON.parse(rows[0].detailAddress);
       if (Array.isArray(parsed) && parsed.length > 0) {
         return normalizeShopCategories(parsed);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const PINNED_PRODUCTS_CACHE_KEY = 'tcl_pinned_products_v1';
+const PINNED_PRODUCTS_ROW_ID = 'tcl_pinned_products_v1';
+const PINNED_PRODUCTS_PHONE_TAG = '__TCL_PINNED_PRODUCTS_V1__';
+const MAX_PINNED_PRODUCTS = 30;
+
+function normalizePinnedProductIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const id = typeof item === 'string' ? item.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_PINNED_PRODUCTS) break;
+  }
+  return out;
+}
+
+function loadCachedPinnedProductIds(): string[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PINNED_PRODUCTS_CACHE_KEY);
+      if (raw) {
+        return normalizePinnedProductIds(JSON.parse(raw));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveCachedPinnedProductIds(ids: string[]) {
+  const cleaned = normalizePinnedProductIds(ids);
+  saveToIdb('pinned_product_ids', cleaned);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PINNED_PRODUCTS_CACHE_KEY, JSON.stringify(cleaned));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function syncPinnedProductIdsToSupabase(ids: string[]): Promise<boolean> {
+  if (!supabaseUrl || !supabaseAnonKey) return false;
+  const cleaned = normalizePinnedProductIds(ids);
+  const payload = {
+    id: PINNED_PRODUCTS_ROW_ID,
+    userId: SHOP_REVIEWS_HOLDER_USER,
+    fullName: SHOP_REVIEWS_PARTITION,
+    phone: PINNED_PRODUCTS_PHONE_TAG,
+    city: 'HCM',
+    district: 'Q8',
+    ward: '1',
+    detailAddress: JSON.stringify(cleaned),
+    isDefault: false,
+  };
+  try {
+    const bearer = await getSupabaseAuthBearer();
+    const res = await fetch(`${supabaseUrl}/rest/v1/addresses?on_conflict=id`, {
+      method: 'POST',
+      headers: buildSupabasePublicHeaders(bearer, {
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      }),
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) return true;
+  } catch {
+    // fall through
+  }
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/addresses?on_conflict=id`, {
+      method: 'POST',
+      headers: buildSupabasePublicHeaders(null, {
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      }),
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchRemotePinnedProductIds(): Promise<string[] | null> {
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+  try {
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/addresses?id=eq.${PINNED_PRODUCTS_ROW_ID}&select=detailAddress`,
+      {
+        cache: 'no-store',
+        headers: buildSupabasePublicHeaders(),
+      }
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows.length > 0 && rows[0]?.detailAddress) {
+      const parsed = JSON.parse(rows[0].detailAddress);
+      if (Array.isArray(parsed)) {
+        return normalizePinnedProductIds(parsed);
       }
     }
     return null;
@@ -1815,6 +1935,15 @@ export function ProductProvider({ children }: { children: ReactNode }) {
   const [shopCategories, setShopCategories] = useState<ShopCategoryItem[]>(() =>
     loadCachedShopCategories()
   );
+  const [pinnedProductIds, setPinnedProductIds] = useState<string[]>(() =>
+    loadCachedPinnedProductIds()
+  );
+  const [pinSyncState, setPinSyncState] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const pinnedProductIdsRef = useRef<string[]>(pinnedProductIds);
+  const lastLocalPinEditTsRef = useRef<number>(0);
+  const pinSyncResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loaded, setLoaded] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(0);
@@ -1888,7 +2017,11 @@ export function ProductProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshProductStats]);
 
-  // Sync shop categories from IndexedDB & Supabase partition
+  // Sync shop categories & pinned products from IndexedDB & Supabase partition
+  useEffect(() => {
+    pinnedProductIdsRef.current = pinnedProductIds;
+  }, [pinnedProductIds]);
+
   useEffect(() => {
     let mounted = true;
     loadFromIdb('shop_categories')
@@ -1903,8 +2036,63 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       setShopCategories(remoteCats);
       saveCachedShopCategories(remoteCats);
     });
+
+    loadFromIdb('pinned_product_ids')
+      .then((idbPinned) => {
+        if (!mounted || Date.now() - lastLocalPinEditTsRef.current < 5000) return;
+        if (Array.isArray(idbPinned) && idbPinned.length > 0) {
+          const normalized = normalizePinnedProductIds(idbPinned);
+          setPinnedProductIds((prev) =>
+            prev.length === 0 && normalized.length > 0 ? normalized : prev
+          );
+        }
+      })
+      .catch(() => {});
+
+    fetchRemotePinnedProductIds().then((remotePinned) => {
+      if (!mounted || !remotePinned) return;
+      if (Date.now() - lastLocalPinEditTsRef.current < 5000) return;
+      setPinnedProductIds(remotePinned);
+      saveCachedPinnedProductIds(remotePinned);
+    });
+
+    let lastFocusPinSync = Date.now();
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PINNED_PRODUCTS_CACHE_KEY && e.newValue) {
+        try {
+          const parsed = normalizePinnedProductIds(JSON.parse(e.newValue));
+          setPinnedProductIds(parsed);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const handleFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusPinSync < 30_000) return;
+      if (now - lastLocalPinEditTsRef.current < 5000) return;
+      lastFocusPinSync = now;
+      fetchRemotePinnedProductIds().then((remotePinned) => {
+        if (!mounted || !remotePinned) return;
+        if (Date.now() - lastLocalPinEditTsRef.current < 5000) return;
+        setPinnedProductIds((prev) => {
+          if (JSON.stringify(prev) === JSON.stringify(remotePinned)) return prev;
+          saveCachedPinnedProductIds(remotePinned);
+          return remotePinned;
+        });
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', handleStorage);
+      window.addEventListener('focus', handleFocus);
+    }
+
     return () => {
       mounted = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', handleStorage);
+        window.removeEventListener('focus', handleFocus);
+      }
     };
   }, []);
 
@@ -2562,6 +2750,11 @@ export function ProductProvider({ children }: { children: ReactNode }) {
   const refetchProducts = useCallback(async () => {
     setPage(0);
     void refreshProductStats(true);
+    void fetchRemotePinnedProductIds().then((remotePinned) => {
+      if (!remotePinned || Date.now() - lastLocalPinEditTsRef.current < 5000) return;
+      setPinnedProductIds(remotePinned);
+      saveCachedPinnedProductIds(remotePinned);
+    });
     const [data, remoteRescuedList] = await Promise.all([
       fetchProducts(0),
       fetchRemoteRescuedProducts(),
@@ -2648,6 +2841,14 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       saveCachedProducts(next);
       return next;
     });
+    if (pinnedProductIdsRef.current.some((pid) => deleted.has(pid))) {
+      const nextPinned = pinnedProductIdsRef.current.filter((pid) => !deleted.has(pid));
+      lastLocalPinEditTsRef.current = Date.now();
+      pinnedProductIdsRef.current = nextPinned;
+      setPinnedProductIds(nextPinned);
+      saveCachedPinnedProductIds(nextPinned);
+      void syncPinnedProductIdsToSupabase(nextPinned);
+    }
     deleteProductFromSupabase(id).catch(() => {});
   }, [role]);
 
@@ -3055,6 +3256,66 @@ export function ProductProvider({ children }: { children: ReactNode }) {
     syncShopCategoriesToSupabase(defaults).catch(() => {});
   }, [role]);
 
+  const commitPinnedProductIds = useCallback(
+    async (nextIds: string[]): Promise<boolean> => {
+      const cleaned = normalizePinnedProductIds(nextIds);
+      lastLocalPinEditTsRef.current = Date.now();
+      pinnedProductIdsRef.current = cleaned;
+      setPinnedProductIds(cleaned);
+      saveCachedPinnedProductIds(cleaned);
+      if (pinSyncResetTimerRef.current) {
+        clearTimeout(pinSyncResetTimerRef.current);
+        pinSyncResetTimerRef.current = null;
+      }
+      setPinSyncState('saving');
+      const ok = await syncPinnedProductIdsToSupabase(cleaned);
+      setPinSyncState(ok ? 'saved' : 'error');
+      if (ok) {
+        pinSyncResetTimerRef.current = setTimeout(() => {
+          setPinSyncState('idle');
+        }, 2200);
+      }
+      return ok;
+    },
+    []
+  );
+
+  const togglePinProduct = useCallback(
+    async (productId: string): Promise<boolean> => {
+      if (role !== 'admin') return false;
+      const cleanId = String(productId || '').trim();
+      if (!cleanId) return false;
+      const current = pinnedProductIdsRef.current;
+      const exists = current.includes(cleanId);
+      const next = exists
+        ? current.filter((id) => id !== cleanId)
+        : [...current, cleanId];
+      return commitPinnedProductIds(next);
+    },
+    [role, commitPinnedProductIds]
+  );
+
+  const movePinnedProduct = useCallback(
+    async (productId: string, direction: 'up' | 'down'): Promise<boolean> => {
+      if (role !== 'admin') return false;
+      const current = [...pinnedProductIdsRef.current];
+      const idx = current.indexOf(productId);
+      if (idx < 0) return false;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= current.length) return false;
+      const temp = current[targetIdx];
+      current[targetIdx] = current[idx];
+      current[idx] = temp;
+      return commitPinnedProductIds(current);
+    },
+    [role, commitPinnedProductIds]
+  );
+
+  const clearAllPinnedProducts = useCallback(async (): Promise<boolean> => {
+    if (role !== 'admin') return false;
+    return commitPinnedProductIds([]);
+  }, [role, commitPinnedProductIds]);
+
   const enrichedProducts = useMemo(() => {
     return products.map((p) => {
       const mergedRevs = mergeUniqueProductReviews(
@@ -3078,6 +3339,8 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       productSoldCounts,
       shopReviews,
       shopCategories,
+      pinnedProductIds,
+      pinSyncState,
       isLoading: !loaded,
       hasMore,
       loadMore,
@@ -3094,6 +3357,9 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       addShopCategory,
       removeShopCategory,
       resetShopCategories,
+      togglePinProduct,
+      movePinnedProduct,
+      clearAllPinnedProducts,
       refetchProducts,
       ensureProductVariantsHydrated,
       importProductsFromRawData,
@@ -3103,6 +3369,8 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       productSoldCounts,
       shopReviews,
       shopCategories,
+      pinnedProductIds,
+      pinSyncState,
       loaded,
       hasMore,
       loadMore,
@@ -3119,6 +3387,9 @@ export function ProductProvider({ children }: { children: ReactNode }) {
       addShopCategory,
       removeShopCategory,
       resetShopCategories,
+      togglePinProduct,
+      movePinnedProduct,
+      clearAllPinnedProducts,
       refetchProducts,
       ensureProductVariantsHydrated,
       importProductsFromRawData,

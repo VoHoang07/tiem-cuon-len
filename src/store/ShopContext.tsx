@@ -8,6 +8,8 @@ interface ShopContextType {
   products: Product[];
   productSoldCounts: Record<string, number>;
   shopReviews: Review[];
+  pinnedProductIds: string[];
+  pinSyncState: 'idle' | 'saving' | 'saved' | 'error';
   cart: CartItem[];
   favorites: string[];
   isLoading: boolean;
@@ -38,6 +40,12 @@ interface ShopContextType {
   clearCart: () => void;
   toggleFavorite: (productId: string) => void;
   isFavorite: (productId: string) => boolean;
+  togglePinProduct: (productId: string) => Promise<boolean>;
+  movePinnedProduct: (
+    productId: string,
+    direction: 'up' | 'down'
+  ) => Promise<boolean>;
+  clearAllPinnedProducts: () => Promise<boolean>;
   cartTotal: number;
   cartCount: number;
   loadMore: () => Promise<void>;
@@ -64,6 +72,8 @@ function ShopBridge({ children }: { children: ReactNode }) {
     products,
     productSoldCounts,
     shopReviews,
+    pinnedProductIds,
+    pinSyncState,
     isLoading,
     hasMore,
     loadMore,
@@ -77,6 +87,9 @@ function ShopBridge({ children }: { children: ReactNode }) {
     addShopReview,
     removeShopReview,
     replyToShopReview,
+    togglePinProduct,
+    movePinnedProduct,
+    clearAllPinnedProducts,
     refetchProducts,
     ensureProductVariantsHydrated,
   } = useProducts();
@@ -92,6 +105,8 @@ function ShopBridge({ children }: { children: ReactNode }) {
       products,
       productSoldCounts,
       shopReviews,
+      pinnedProductIds,
+      pinSyncState,
       cart,
       favorites,
       isLoading,
@@ -114,6 +129,9 @@ function ShopBridge({ children }: { children: ReactNode }) {
       clearCart,
       toggleFavorite,
       isFavorite,
+      togglePinProduct,
+      movePinnedProduct,
+      clearAllPinnedProducts,
       cartTotal,
       cartCount,
       loadMore,
@@ -124,6 +142,8 @@ function ShopBridge({ children }: { children: ReactNode }) {
       products,
       productSoldCounts,
       shopReviews,
+      pinnedProductIds,
+      pinSyncState,
       cart,
       favorites,
       isLoading,
@@ -146,6 +166,9 @@ function ShopBridge({ children }: { children: ReactNode }) {
       clearCart,
       toggleFavorite,
       isFavorite,
+      togglePinProduct,
+      movePinnedProduct,
+      clearAllPinnedProducts,
       cartTotal,
       cartCount,
       loadMore,
