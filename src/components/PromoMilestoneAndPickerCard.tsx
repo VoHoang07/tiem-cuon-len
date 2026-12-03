@@ -531,7 +531,7 @@ export function PromoMilestoneAndPickerCard({
                 -{formatVND(evalResult.discountAmount)}
               </Text>
               {isVd25GiftActive
-                ? ' + Mở khóa chọn 01 sản phẩm ≤49.000₫ của Tiệm miễn phí (0₫) bên dưới!'
+                ? ' + Mở khóa chọn 01 sản phẩm ≤59.000₫ của Tiệm miễn phí (0₫) bên dưới!'
                 : ' trên sản phẩm lẻ!'}
             </Text>
           </View>
@@ -563,7 +563,7 @@ export function PromoMilestoneAndPickerCard({
                   color: '#9D174D',
                   flex: 1,
                 }}>
-                🎀 Chọn 01 sản phẩm giá ≤49.000₫ của Tiệm làm quà tặng kèm (Giá 0₫):
+                🎀 Chọn 01 sản phẩm giá ≤59.000₫ của Tiệm làm quà tặng kèm (Giá 0₫):
               </Text>
               <View
                 style={{

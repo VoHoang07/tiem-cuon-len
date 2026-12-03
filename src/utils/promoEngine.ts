@@ -28,7 +28,7 @@ export interface BonusGiftChoice {
 }
 
 const SELECTED_BONUS_GIFT_KEY = 'tcl_selected_vd25_bonus_gift_v1';
-export const VD25_BONUS_GIFT_MAX_PRICE = 49000;
+export const VD25_BONUS_GIFT_MAX_PRICE = 59000;
 
 export function getSelectedBonusGiftId(): string {
   try {
@@ -101,7 +101,7 @@ export function getEligible35kBonusGiftChoices(
               (typeof v.image === 'string' ? v.image : null) ||
               (typeof p.image === 'string' ? p.image : null),
           };
-          if (vPrice <= 45000) exact35kChoices.push(choice);
+          if (vPrice <= 55000) exact35kChoices.push(choice);
           else near35kChoices.push(choice);
         }
       }
@@ -116,13 +116,13 @@ export function getEligible35kBonusGiftChoices(
           originalPrice: basePrice,
           image: typeof p.image === 'string' ? p.image : null,
         };
-        if (basePrice <= 45000) exact35kChoices.push(choice);
+        if (basePrice <= 55000) exact35kChoices.push(choice);
         else near35kChoices.push(choice);
       }
     }
   }
 
-  // Prefer products <= 45.000₫, otherwise include <= 49.000₫ items + clean fallback options so the picker is never empty.
+  // Prefer products <= 55.000₫, otherwise include <= 59.000₫ items + clean fallback options so the picker is never empty.
   if (exact35kChoices.length > 0) {
     return exact35kChoices;
   }
@@ -134,17 +134,17 @@ export function getEligible35kBonusGiftChoices(
     {
       id: 'gift_35k_keychain_shop_pick',
       productId: 'gift_35k_keychain_shop_pick',
-      name: 'Móc khóa len thủ công ≤49k',
-      displayLabel: 'Móc khóa len thủ công ≤49k (Ghi mẫu thích ở ghi chú)',
-      originalPrice: 45000,
+      name: 'Móc khóa len thủ công ≤59k',
+      displayLabel: 'Móc khóa len thủ công ≤59k (Ghi mẫu thích ở ghi chú)',
+      originalPrice: 55000,
       image: null,
     },
     {
       id: 'gift_35k_hairclip_shop_pick',
       productId: 'gift_35k_hairclip_shop_pick',
-      name: 'Kẹp tóc len thủ công ≤49k',
-      displayLabel: 'Kẹp tóc len thủ công ≤49k (Ghi mẫu thích ở ghi chú)',
-      originalPrice: 45000,
+      name: 'Kẹp tóc len thủ công ≤59k',
+      displayLabel: 'Kẹp tóc len thủ công ≤59k (Ghi mẫu thích ở ghi chú)',
+      originalPrice: 55000,
       image: null,
     },
   ];

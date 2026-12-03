@@ -288,20 +288,20 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
 
       // Curated combo original retail thresholds (only upgrade dynamically if slots exceed pkg originalPrice)
       const CURATED_COMBO_ORIG_THRESHOLDS = {
-        combo_couple_zodiac_01__pkg_couple_2zodiac: 170000,
-        combo_couple_zodiac_01__pkg_couple_zodiac_flower: 164000,
-        combo_bestie_cute_02__pkg_bestie_duck_chicken: 118000,
-        combo_bestie_cute_02__pkg_bestie_foodie: 118000,
-        combo_bestie_cute_02__pkg_bestie_any2: 118000,
-        combo_sweet_bakery_03__pkg_bakery_mini: 134000,
-        combo_sweet_bakery_03__pkg_bakery_big: 334000,
-        combo_muse_flower_plush_04__pkg_muse_delicate: 184000,
-        combo_muse_flower_plush_04__pkg_muse_premium: 250000,
-        combo_twinkle_universe_05__pkg_twinkle_pair_mix: 448000,
-        combo_twinkle_universe_05__pkg_twinkle_pair_regular: 518000,
-        combo_winter_dalat_06__pkg_winter_earmuff: 264000,
-        combo_winter_dalat_06__pkg_winter_bear_earmuff: 274000,
-        combo_winter_dalat_06__pkg_winter_beanie: 304000,
+        combo_couple_zodiac_01__pkg_couple_2zodiac: 190000,
+        combo_couple_zodiac_01__pkg_couple_zodiac_flower: 184000,
+        combo_bestie_cute_02__pkg_bestie_duck_chicken: 138000,
+        combo_bestie_cute_02__pkg_bestie_foodie: 138000,
+        combo_bestie_cute_02__pkg_bestie_any2: 138000,
+        combo_sweet_bakery_03__pkg_bakery_mini: 154000,
+        combo_sweet_bakery_03__pkg_bakery_big: 354000,
+        combo_muse_flower_plush_04__pkg_muse_delicate: 204000,
+        combo_muse_flower_plush_04__pkg_muse_premium: 270000,
+        combo_twinkle_universe_05__pkg_twinkle_pair_mix: 468000,
+        combo_twinkle_universe_05__pkg_twinkle_pair_regular: 538000,
+        combo_winter_dalat_06__pkg_winter_earmuff: 284000,
+        combo_winter_dalat_06__pkg_winter_bear_earmuff: 294000,
+        combo_winter_dalat_06__pkg_winter_beanie: 324000,
       };
 
       let dynamicComboUnitPrice = 0;
@@ -492,7 +492,7 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
     const authoritativeDiscount = promoResult.discountAmount || 0;
 
     // Authoritative Bonus Gift Verification (ONLY granted when a valid `VD25-XXXXXX` code is redeemed,
-    // and strictly capped at <= 49.000₫ server catalog price after +10k Freeship pricing so no expensive item can ever be injected as a free gift!)
+    // and strictly capped at <= 59.000₫ server catalog price so no expensive item can ever be injected as a free gift!)
     let verifiedBonusGiftId;
     let verifiedBonusGiftName;
     let verifiedBonusGiftValue;
@@ -508,27 +508,27 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
       if (candidateGiftId.startsWith('gift_35k_')) {
         verifiedBonusGiftId = candidateGiftId;
         verifiedBonusGiftName =
-          candidateGiftName || 'Sản phẩm quà tặng ≤49.000₫ của Tiệm';
-        verifiedBonusGiftValue = 45000;
+          candidateGiftName || 'Sản phẩm quà tặng ≤59.000₫ của Tiệm';
+        verifiedBonusGiftValue = 55000;
       } else if (candidateGiftId) {
         const [gBase, gVar] = candidateGiftId.split('__');
         const gPrice =
           (gVar && gVar !== 'main' && priceMap.get(`${gBase}__${gVar}`)) ||
           priceMap.get(gBase);
-        if (typeof gPrice === 'number' && gPrice > 0 && gPrice <= 49000) {
+        if (typeof gPrice === 'number' && gPrice > 0 && gPrice <= 59000) {
           verifiedBonusGiftId = candidateGiftId;
           verifiedBonusGiftName =
             candidateGiftName || `Sản phẩm quà tặng (${gBase})`;
           verifiedBonusGiftValue = gPrice;
         } else {
           verifiedBonusGiftId = 'gift_35k_shop_default';
-          verifiedBonusGiftName = '01 Móc khóa / Kẹp tóc ≤49.000₫ của Tiệm';
-          verifiedBonusGiftValue = 45000;
+          verifiedBonusGiftName = '01 Móc khóa / Kẹp tóc ≤59.000₫ của Tiệm';
+          verifiedBonusGiftValue = 55000;
         }
       } else {
         verifiedBonusGiftId = 'gift_35k_shop_default';
-        verifiedBonusGiftName = '01 Móc khóa / Kẹp tóc ≤49.000₫ của Tiệm';
-        verifiedBonusGiftValue = 45000;
+        verifiedBonusGiftName = '01 Móc khóa / Kẹp tóc ≤59.000₫ của Tiệm';
+        verifiedBonusGiftValue = 55000;
       }
     }
     const authoritativeTotal = Math.max(
