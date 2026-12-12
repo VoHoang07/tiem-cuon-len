@@ -16,6 +16,13 @@ export interface ProductColorOption {
   secondaryHex?: string;
   image?: string | null;
   price?: number;
+  /**
+   * Chỉ áp dụng cho biến thể Combo (`c_combo_2` / `pkg_*` / tên có "combo").
+   * `true` = admin đã tự gõ/chọn giá combo bằng tay trong form đăng sản phẩm
+   * → storefront/cart/checkout/server PHẢI giữ đúng `price` này, không tính lại theo công thức combo cũ.
+   * `false`/undefined = chưa chỉnh tay → tính giá combo động từ 2 mẫu đã chọn (công thức cũ).
+   */
+  manualComboPrice?: boolean;
 }
 
 export interface ProductAccessoryOption {

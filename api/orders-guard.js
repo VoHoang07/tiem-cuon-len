@@ -8,6 +8,7 @@ const {
   verifySupabaseUser,
   calculateDynamicPairComboPriceServer,
   resolveComboSlotUnitPriceServer,
+  getManualComboPriceFromPriceMapServer,
   resolveAuthoritativeProductPrices,
   resolveAuthoritativeShippingConfig,
   resolveAuthoritativePromoDiscount,
@@ -304,6 +305,16 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
         combo_winter_dalat_06__pkg_winter_beanie: 324000,
       };
 
+      // Giá combo thủ công do admin tự chỉnh phải giữ nguyên, không bao giờ tính lại theo công thức cũ.
+      const manualComboUnitPrice = isComboLineItem
+        ? getManualComboPriceFromPriceMapServer(
+            priceMap,
+            baseId,
+            selectedColorIdCandidate,
+            selectedColorNameCandidate
+          )
+        : 0;
+
       let dynamicComboUnitPrice = 0;
       if (isComboLineItem && cleanSlot1 && cleanSlot2) {
         const s1Unit = resolveComboSlotUnitPriceServer(cleanSlot1, priceMap);
@@ -333,13 +344,15 @@ module.exports = withGlobalErrorHandler('/api/orders-guard', async function hand
 
       // RED TEAM FIX: Never fall back to client-supplied `rawProd.price`!
       const baseServerUnitPrice =
-        dynamicComboUnitPrice > 0
-          ? dynamicComboUnitPrice
-          : (selectedColorIdCandidate &&
-              priceMap.get(`${baseId}__${selectedColorIdCandidate}`)) ||
-            (selectedColorNameCandidate &&
-              priceMap.get(`${baseId}__name:${selectedColorNameCandidate}`)) ||
-            priceMap.get(baseId);
+        manualComboUnitPrice > 0
+          ? manualComboUnitPrice
+          : dynamicComboUnitPrice > 0
+            ? dynamicComboUnitPrice
+            : (selectedColorIdCandidate &&
+                priceMap.get(`${baseId}__${selectedColorIdCandidate}`)) ||
+              (selectedColorNameCandidate &&
+                priceMap.get(`${baseId}__name:${selectedColorNameCandidate}`)) ||
+              priceMap.get(baseId);
       if (!baseId || typeof baseServerUnitPrice !== 'number' || baseServerUnitPrice <= 0) {
         await logServerAuditEvent(req, {
           eventType: 'ADMIN_SECURITY_ACTION',

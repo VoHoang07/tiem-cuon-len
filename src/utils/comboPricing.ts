@@ -129,7 +129,34 @@ export function calculateDynamicPairComboPrice(
 }
 
 /**
+ * Giá combo thủ công do admin tự chỉnh trong form đăng sản phẩm (giữ nguyên, không tính lại theo công thức cũ).
+ * Chỉ trả về giá khi biến thể combo có cờ `manualComboPrice === true` và `price > 0`.
+ *
+ * Tương thích ngược với dữ liệu cũ: combo đã lưu trước khi có cờ này (chưa có
+ * `manualComboPrice`) nhưng `price` đã khác công thức cũ thì được coi là giá
+ * admin đã tự chỉnh từ trước, tránh bị nhảy giá khi mở lại trang bán. Combo do
+ * hệ thống tự sinh luôn có `manualComboPrice: false` nên không rơi vào nhánh này.
+ */
+export function getManualComboPrice(
+  colorOption?: ProductColorOption | null,
+  formulaPrice?: number | null
+): number | null {
+  if (!colorOption) return null;
+  if (!isComboColorOption(colorOption)) return null;
+  const p = Number(colorOption.price);
+  if (!Number.isFinite(p) || p <= 0) return null;
+  if (colorOption.manualComboPrice === true) return Math.round(p);
+  if (colorOption.manualComboPrice === false) return null;
+  if (typeof formulaPrice === 'number' && Number.isFinite(formulaPrice) && formulaPrice > 0) {
+    return Math.round(p) !== Math.round(formulaPrice) ? Math.round(p) : null;
+  }
+  return null;
+}
+
+/**
  * Resolves authoritative Combo price for BOTH Curated Theme Combos and regular "Combo 2 Mẫu Tự Chọn":
+ * - Ưu tiên số 1: giá combo thủ công do admin tự chỉnh (`manualComboPrice: true`) → giữ nguyên 100%,
+ *   không tính lại theo công thức cũ kể cả khi khách đổi 2 mẫu slot.
  * - For Curated Combo packages (`combo_*` + `pkg_*`): honors the exact advertised package price
  *   (e.g., 139.000₫ / 129.000₫ / 85.000₫) and only upgrades dynamically if the user selects
  *   higher-tier slots whose combined retail price exceeds `pkg.originalPrice`.
@@ -149,6 +176,28 @@ export function resolveComboPricingForSelection(params: {
   const { productId, colorOption, slot1UnitPrice, slot2UnitPrice, fallbackUnitPrice } =
     params;
   const isCombo = isComboColorOption(colorOption);
+
+  // Ưu tiên tuyệt đối: admin tự chỉnh giá combo bằng tay → giữ nguyên giá đó,
+  // không bao giờ tính lại theo công thức combo cũ.
+  const formulaComboPrice =
+    Number(slot1UnitPrice) > 0 && Number(slot2UnitPrice) > 0
+      ? calculateDynamicPairComboPrice(
+          Number(slot1UnitPrice) || 0,
+          Number(slot2UnitPrice) || 0
+        ).comboPrice
+      : null;
+  const manualPrice = getManualComboPrice(colorOption, formulaComboPrice);
+  if (manualPrice !== null) {
+    const baseRef =
+      (Number(slot1UnitPrice) || 0) + (Number(slot2UnitPrice) || 0) ||
+      Math.max(1000, Number(fallbackUnitPrice) || 0) * 2;
+    return {
+      unitPrice: manualPrice,
+      savings: Math.max(0, baseRef - manualPrice),
+      isDynamicUpgrade: false,
+    };
+  }
+
   const s1 = Number(slot1UnitPrice) || 0;
   const s2 = Number(slot2UnitPrice) || 0;
   const curatedDef = getCuratedComboDefinition(productId);
@@ -331,6 +380,8 @@ export function getProductColorOptionsWithCombo(
       hex: '#D97706',
       image: product.image || baseList[0]?.image,
       price: comboPrice,
+      // Combo tự sinh theo công thức cũ (chưa có giá thủ công của admin)
+      manualComboPrice: false,
     },
   ];
 }

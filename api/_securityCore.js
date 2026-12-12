@@ -850,6 +850,40 @@ const EXACT_COMBO2_PRICE_MAP_SERVER = {
   return typeof base === 'number' && base > 0 ? base : 0;
   }
 
+  // Giá combo thủ công do admin tự chỉnh trong form đăng sản phẩm phải được giữ nguyên toàn hệ thống.
+  // Dữ liệu cũ chưa có cờ `manualComboPrice` nhưng giá đã khác công thức cũ cũng được coi là giá tự chỉnh.
+  function getManualComboPriceServer(colorOption, formulaPrice) {
+    if (!colorOption || typeof colorOption !== 'object') return null;
+    const optId = String(colorOption.id || '');
+    const optName = String(colorOption.name || '').toLowerCase();
+    const isCombo =
+      optId === 'c_combo_2' || optId.startsWith('pkg_') || optName.includes('combo');
+    if (!isCombo) return null;
+    const p = Number(colorOption.price);
+    if (!Number.isFinite(p) || p <= 0) return null;
+    if (colorOption.manualComboPrice === true) return Math.round(p);
+    if (colorOption.manualComboPrice === false) return null;
+    if (typeof formulaPrice === 'number' && Number.isFinite(formulaPrice) && formulaPrice > 0) {
+      return Math.round(p) !== Math.round(formulaPrice) ? Math.round(p) : null;
+    }
+    return null;
+  }
+
+  function getManualComboPriceFromPriceMapServer(priceMap, baseId, selectedColorId, selectedColorName) {
+    if (!priceMap || !baseId) return 0;
+    const manualKeys = new Set();
+    if (selectedColorId) manualKeys.add(`${baseId}__manualcombo:${selectedColorId}`);
+    if (selectedColorName) {
+      manualKeys.add(`${baseId}__manualcombo_name:${String(selectedColorName).trim().toLowerCase()}`);
+    }
+    manualKeys.add(`${baseId}__c_combo_2__manual`);
+    for (const key of manualKeys) {
+      const v = priceMap.get(key);
+      if (typeof v === 'number' && v > 0) return v;
+    }
+    return 0;
+  }
+
 /**
  * Resolves authoritative product prices from the Supabase `products` table + server catalog
  */
@@ -926,6 +960,26 @@ async function resolveAuthoritativeProductPrices(baseIds) {
                         `${baseIdStr}__name:${String(co.name).trim().toLowerCase()}`,
                         vPrice
                       );
+                    }
+                    // Giá combo thủ công: ghi đè công thức cũ trong priceMap để orders-guard giữ nguyên giá admin đã chỉnh.
+                    const formulaForManual = calculateSmartCombo2PriceServer(
+                      firstVariantPrice > 0 ? firstVariantPrice : basePriceNum
+                    );
+                    const manualComboPrice = getManualComboPriceServer(co, formulaForManual);
+                    if (manualComboPrice !== null) {
+                      if (co.id === 'c_combo_2') {
+                        priceMap.set(`${baseIdStr}__c_combo_2`, manualComboPrice);
+                        priceMap.set(`${baseIdStr}__c_combo_2__manual`, manualComboPrice);
+                      }
+                      if (co.id) {
+                        priceMap.set(`${baseIdStr}__manualcombo:${String(co.id)}`, manualComboPrice);
+                      }
+                      if (co.name) {
+                        priceMap.set(
+                          `${baseIdStr}__manualcombo_name:${String(co.name).trim().toLowerCase()}`,
+                          manualComboPrice
+                        );
+                      }
                     }
                   }
                 }
@@ -2185,6 +2239,8 @@ async function resolveProductOpenGraphMetaServer(rawProductId, rawVariantKey) {
     verifySupabaseUser,
     calculateDynamicPairComboPriceServer,
     resolveComboSlotUnitPriceServer,
+    getManualComboPriceServer,
+    getManualComboPriceFromPriceMapServer,
     resolveAuthoritativeProductPrices,
     resolveAuthoritativeShippingConfig,
     resolveAuthoritativePromoDiscount,

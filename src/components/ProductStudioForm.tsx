@@ -2555,6 +2555,7 @@ export function ProductStudioForm({
                         hex: '#D97706',
                         image: comboImg,
                         price: suggestedComboPrice,
+                        manualComboPrice: false,
                       },
                     ];
                     setColorOptions(nextList);
@@ -2953,9 +2954,18 @@ export function ProductStudioForm({
                             }
                             onChangeText={(txt) => {
                               const digits = txt.replace(/[^0-9]/g, '');
-                              handleUpdateActiveColor({
-                                price: digits ? Number(digits) : undefined,
-                              });
+                              // Admin gõ giá tay cho mẫu Combo → đánh dấu giá thủ công để storefront giữ nguyên,
+                              // không tính lại theo công thức combo cũ. Xóa giá → tắt cờ, quay về công thức cũ.
+                              if (isComboColorOption(activeColor)) {
+                                handleUpdateActiveColor({
+                                  price: digits ? Number(digits) : undefined,
+                                  manualComboPrice: digits ? true : false,
+                                });
+                              } else {
+                                handleUpdateActiveColor({
+                                  price: digits ? Number(digits) : undefined,
+                                });
+                              }
                             }}
                             placeholder="Nhập giá bán (VD: 45000)"
                             placeholderTextColor="#A3907E"
@@ -2976,10 +2986,17 @@ export function ProductStudioForm({
                               }}
                               onPress={() => {
                                 const currentPrice = Number(activeColor.price);
+                                const currentIsManualCombo =
+                                  isComboColorOption(activeColor) &&
+                                  activeColor.manualComboPrice === true;
                                 setColorOptions((prev) =>
                                   prev.map((item) => ({
                                     ...item,
                                     price: currentPrice,
+                                    ...(isComboColorOption(item) &&
+                                    currentIsManualCombo
+                                      ? { manualComboPrice: true as const }
+                                      : {}),
                                   }))
                                 );
                               }}
@@ -2995,6 +3012,21 @@ export function ProductStudioForm({
                             </TouchableOpacity>
                           ) : null}
                         </View>
+
+                        {isComboColorOption(activeColor) ? (
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: activeColor.manualComboPrice
+                                ? '#15803D'
+                                : '#7A6552',
+                            }}>
+                            {activeColor.manualComboPrice
+                              ? 'Giá Combo tự chỉnh: hệ thống sẽ giữ đúng giá này, không tính lại theo công thức cũ.'
+                              : 'Đây là giá Combo tự động theo công thức cũ. Gõ hoặc chọn giá khác ở trên để tự chốt giá này.'}
+                          </Text>
+                        ) : null}
 
                         {/* 1-Tap Quick Price Pills */}
                         <View
@@ -3021,9 +3053,16 @@ export function ProductStudioForm({
                               return (
                                 <TouchableOpacity
                                   key={pVal}
-                                  onPress={() =>
-                                    handleUpdateActiveColor({ price: pVal })
-                                  }
+                                  onPress={() => {
+                                    if (isComboColorOption(activeColor)) {
+                                      handleUpdateActiveColor({
+                                        price: pVal,
+                                        manualComboPrice: true,
+                                      });
+                                    } else {
+                                      handleUpdateActiveColor({ price: pVal });
+                                    }
+                                  }}
                                   style={{
                                     backgroundColor: isCurrentPrice
                                       ? '#4A3427'

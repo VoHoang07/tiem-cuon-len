@@ -841,6 +841,9 @@ function toDbProduct(product: Product) {
             : Number(product.price) > 0
             ? Number(product.price)
             : undefined,
+        // Giá combo thủ công do admin tự chỉnh: bắt buộc lưu xuống DB để
+        // storefront/cart/checkout/server giữ nguyên, không tính lại theo công thức cũ.
+        manualComboPrice: c.manualComboPrice === true ? true : undefined,
         image: isSupabaseSafeImageUrl(c.image)
           ? validImage && c.image === validImage
             ? COVER_IMG_REF
